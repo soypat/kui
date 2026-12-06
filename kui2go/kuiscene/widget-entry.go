@@ -30,6 +30,11 @@ func (ed *edit) selection() (lo, hi int) { return min(ed.caret, ed.anchor), max(
 // and the clipboard through [kui.RequestClipboardWrite] and [kui.RequestClipboardRead].
 // Input method composition ([kui.EventPreedit]) is not displayed.
 func (w *WidgetBuilder) Entry(parent kui.Handle, s string, maxLen int) kui.Handle {
+	return w.entry(parent, w.kinds.Entry, s, maxLen)
+}
+
+// entry adds an entry of the given kind, whose spec must update and paint it like an entry.
+func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int) kui.Handle {
 	b := w.b()
 	if w.measurer == nil {
 		b.Fail(kui.ErrInvalidConfig)
@@ -45,13 +50,29 @@ func (w *WidgetBuilder) Entry(parent kui.Handle, s string, maxLen int) kui.Handl
 		Width: kui.Grow(0, 0), Height: kui.Fixed(lineHeight + 2*p),
 		Padding: kui.InsetsAll(p), AlignY: kui.AlignMiddle, ClipX: true,
 	}
-	h := b.Node(parent, w.kinds.Entry, &style, &vis)
+	h := b.Node(parent, kind, &style, &vis)
 	if h != 0 {
 		b.Fail(w.scene.ReserveText(h, maxLen))
 		b.Fail(w.scene.SetText(h, s[:runeFloor(s, maxLen)]))
 		b.SetFlags(h, FlagFocusable)
 	}
 	return h
+}
+
+// SetEntryText sets the text of entry h without emitting events, truncated at a rune boundary
+// to its capacity. The caret of an entry being edited moves to the end of the text. Prefer it to
+// [Scene.SetText], which can leave the caret of an entry being edited past the end of its text.
+func (w *WidgetBuilder) SetEntryText(h kui.Handle, s string) error {
+	k := w.scene
+	s = s[:runeFloor(s, k.TextCap(h))]
+	if err := k.SetText(h, s); err != nil {
+		return err
+	}
+	if w.edit.node == h {
+		w.edit.caret, w.edit.anchor = len(s), len(s)
+		w.caretMoved(h, k.now)
+	}
+	return nil
 }
 
 // Selection returns the selected byte range of entry h's text. It is empty unless h has focus.

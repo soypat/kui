@@ -229,5 +229,10 @@ type Span struct {
 	Start, Len uint32
 }
 
+// Bytes returns the bytes of the span given it points to bytes.
+func (s Span) Bytes(arena []byte) []byte {
+	return arena[s.Start:s.End()]
+}
+
 // End returns Start+Len.
 func (s Span) End() uint32 { return s.Start + s.Len }

@@ -26,6 +26,9 @@ const (
 	ErrCapacity                 // capacity exceeded
 	ErrUnbalanced               // unbalanced open/close
 	ErrOutOfRange               // out of range
+	// ErrWouldBlock is returned by non blocking implementations, i.e. of [DirLister], when an
+	// operation cannot complete yet: call again later with the same arguments.
+	ErrWouldBlock // operation would block
 )
 
 func (e errGeneric) Error() string { return e.String() }

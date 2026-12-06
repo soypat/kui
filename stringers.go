@@ -125,11 +125,12 @@ func _() {
 	_ = x[ErrCapacity-6]
 	_ = x[ErrUnbalanced-7]
 	_ = x[ErrOutOfRange-8]
+	_ = x[ErrWouldBlock-9]
 }
 
-const _errGeneric_name = "short bufferbuffer fullinvalid configurationstale handleinvalid handlecapacity exceededunbalanced open/closeout of range"
+const _errGeneric_name = "short bufferbuffer fullinvalid configurationstale handleinvalid handlecapacity exceededunbalanced open/closeout of rangeoperation would block"
 
-var _errGeneric_index = [...]uint8{0, 12, 23, 44, 56, 70, 87, 108, 120}
+var _errGeneric_index = [...]uint8{0, 12, 23, 44, 56, 70, 87, 108, 120, 141}
 
 func (i errGeneric) String() string {
 	idx := int(i) - 1

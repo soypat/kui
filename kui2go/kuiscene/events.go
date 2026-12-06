@@ -34,6 +34,9 @@ const (
 	// EventDismiss asks the active modal node (see [FlagModal]) to close: the user pressed
 	// outside it or pressed Escape. The scene does not hide the node itself.
 	EventDismiss = kui.EventKind(evDismiss)
+	// EventNavigate is emitted by kinds when they navigate to new content, i.e. a file browser
+	// listing another directory.
+	EventNavigate = kui.EventKind(evNavigate)
 	// EventExt0 is the start of application defined event kinds, emitted with [Scene.Emit].
 	EventExt0 = kui.EventKind(evEventExt0)
 )
@@ -47,6 +50,7 @@ const (
 	evChanged                                        // changed
 	evTimer                                          // timer
 	evDismiss                                        // dismiss
+	evNavigate                                       // navigate
 	evEventExt0
 )
 

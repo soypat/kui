@@ -545,7 +545,7 @@ func TestKindString(t *testing.T) {
 			t.Errorf("kind %d has no name", k)
 		}
 	}
-	if EventFocusIn != gesture.EventExt0 || EventExt0 != EventDismiss+1 {
+	if EventFocusIn != gesture.EventExt0 || EventExt0 != EventNavigate+1 {
 		t.Error("scene kinds overlap others")
 	}
 	if EventKindString(gesture.Tap) != gesture.EventKindString(gesture.Tap) || EventKindString(EventExt0) != EventExt0.StringConst() {

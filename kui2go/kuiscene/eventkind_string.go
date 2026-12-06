@@ -14,12 +14,13 @@ func _() {
 	_ = x[evChanged-47]
 	_ = x[evTimer-48]
 	_ = x[evDismiss-49]
-	_ = x[evEventExt0-50]
+	_ = x[evNavigate-50]
+	_ = x[evEventExt0-51]
 }
 
-const _eventkind_name = "focus infocus outactivatechangedtimerdismissevEventExt0"
+const _eventkind_name = "focus infocus outactivatechangedtimerdismissnavigateevEventExt0"
 
-var _eventkind_index = [...]uint8{0, 8, 17, 25, 32, 37, 44, 55}
+var _eventkind_index = [...]uint8{0, 8, 17, 25, 32, 37, 44, 52, 63}
 
 func (i eventkind) String() string {
 	idx := int(i) - 44

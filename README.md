@@ -11,6 +11,7 @@ kui has minimal logic, instead needing the user to plug in interfaces that are n
 - [EventWriter](./events.go): producer end of an event queue, written to by platform input drivers.
 - [EventReader](./events.go): consumer end of an event queue, drained by the UI to process input [Events](./events.go).
 - [EventBuilder](./events.go): Not an interface per-se, but it is the contact point with devices such as keyboards, touch pads and mice.
+- [DirLister](./dir.go): lists directories one at a time for file browsers, without allocating: entries are read in batches as values, with names packed into a caller arena and trimmed to a caller limit.
 
 ## webgpu example
 GLFW window and events, WebGPU painting, lefevre text shaping:
@@ -33,6 +34,9 @@ Package [`kui2go`](./kui2go/) contains implementations that are simple and strai
 - [kui2go.EventSPSC](./kui2go/event-spsc.go): Single-Producer/Single-Consumer event queue, implements EventWriter and EventReader.
 - [kui2go.TextFaces](./kui2go/text-faces.go): FontMeasurer over FontFaces indexed by font, measuring with the advances painters draw with.
 - [kuiscene.Scene](./kui2go/kuiscene/scene.go): retained node tree with layout, hit testing, gesture routing, focus, timers, scrolling, text editing and painting.
+- [kui2go.DirListing](./kui2go/dir-listing.go): lists and navigates directories through a DirLister into fixed memory, doing I/O only when polled.
+- [kui2go.FSLister](./kui2go/dir-fs.go): DirLister over an `io/fs.FS` such as `os.DirFS`. Allocates, as io/fs does.
+- [kuiscene.FileBrowser](./kui2go/kuiscene/widget-files.go): directory navigator widget over a DirListing, painting only the entries in view.
 - [kuibatch.Encoder](./kui2go/kuibatch/encode.go): batches draw lists into instanced quads and a glyph atlas for GPU painters, whatever their graphics API.
 - [kui2go.LayoutBasic](./kui2go/layout-basic.go): A minimal layout engine that has been fuzzed against glay, which itself has been fuzzed against clayui. Has minor differences in layout with glay.
 

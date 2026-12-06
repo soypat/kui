@@ -247,7 +247,7 @@ func layoutProblem(t *kui.Tree) string {
 		}
 		// Lines are in order and hold all the text but the spaces and newlines between them.
 		sp := t.Text[n]
-		text := t.TextBytes[sp.Start : sp.Start+sp.Len]
+		text := sp.Bytes(t.TextBytes)
 		end := 0
 		blank := func(s []byte) bool {
 			for _, c := range s {
@@ -283,7 +283,7 @@ func dumpTree(t *kui.Tree) string {
 		}
 		sp := t.Text[n]
 		b = fmt.Appendf(b, "%*s%d: box %+v content %+v text %q\n%*s   style %+v\n", 2*len(stack), "", n, t.Box[n], t.Content[n],
-			t.TextBytes[sp.Start:sp.Start+sp.Len], 2*len(stack), "", t.Style[n])
+			sp.Bytes(t.TextBytes), 2*len(stack), "", t.Style[n])
 		stack = append(stack, pos+int(t.Subtree[n]))
 	}
 	return string(b)
