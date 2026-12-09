@@ -299,6 +299,93 @@ func TestScroll(t *testing.T) {
 	}
 }
 
+// TestScrollChain scrolls a scroll container inside another: what the inner one cannot take
+// goes on to the outer one, unless the inner one is modal; ScrollBy and kinds handling the
+// wheel themselves do not chain.
+func TestScrollChain(t *testing.T) {
+	k, eng := new(Scene), new(kui2go.LayoutBasic)
+	if err := eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 32, FontMeasurer: kui2go.TextMono{CharWidth: 8, LineHeight: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	err := k.Configure(Config{
+		Memory:    NewMemory(MemoryConfig{MaxNodes: 31, TextBytes: 64, MaxEvents: 16}),
+		Engine:    eng,
+		Viewport:  kui.Size{W: 300, H: 200},
+		RootStyle: kui.LayoutStyle{Direction: kui.TopToBottom, Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wheeled int
+	wheel, err := k.RegisterKind(KindSpec{
+		Sense: gesture.SenseScroll,
+		Update: func(k *Scene, n kui.Handle, e *NodeEvent) {
+			if e.Kind == kui.EventScroll {
+				wheeled++
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := k.Builder()
+	b.SetPanic(true)
+	column := kui.LayoutStyle{Direction: kui.TopToBottom, Width: kui.Fixed(200), ClipY: true}
+	// Outer: 30 + 30 + 50 + 200 = 310px of content in 100px. Inner: 10 items of 20px in 50px.
+	column.Height = kui.Fixed(100)
+	outer := b.Box(k.Root(), &column, &Visual{})
+	b.SetFlags(outer, FlagScrollable)
+	own := b.Node(outer, wheel, &kui.LayoutStyle{Width: kui.Grow(0, 0), Height: kui.Fixed(30)}, &Visual{})
+	b.Box(outer, &kui.LayoutStyle{Height: kui.Fixed(30)}, &Visual{})
+	column.Height = kui.Fixed(50)
+	inner := b.Box(outer, &column, &Visual{})
+	b.SetFlags(inner, FlagScrollable)
+	for range 10 {
+		b.Box(inner, &kui.LayoutStyle{Width: kui.Grow(0, 0), Height: kui.Fixed(20)}, &Visual{})
+	}
+	b.Box(outer, &kui.LayoutStyle{Height: kui.Fixed(200)}, &Visual{})
+
+	now := int64(0)
+	wheelAt := func(n kui.Handle, dx, dy float32) {
+		t.Helper()
+		if err := k.Layout(); err != nil {
+			t.Fatal(err)
+		}
+		now++
+		x, y := center(k.Bounds(n))
+		if err := k.Step(now, []kui.Event{at(now, events.Scroll(x, y, dx, dy))}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(step string, in, out float32) {
+		t.Helper()
+		if got := k.Style(inner).Scroll.Y; got != in {
+			t.Errorf("%s: inner at %v, want %v", step, got, in)
+		}
+		if got := k.Style(outer).Scroll.Y; got != out {
+			t.Errorf("%s: outer at %v, want %v", step, got, out)
+		}
+	}
+	wheelAt(inner, 0, 100)
+	want("inner takes it", -100, 0)
+	wheelAt(inner, 0, 100)
+	want("inner ends, outer takes the rest", -150, -50)
+	wheelAt(inner, 0, -1000)
+	want("back to the top of both", 0, 0)
+	wheelAt(inner, 40, 0)
+	want("no container clips x", 0, 0)
+	k.ScrollBy(inner, 0, 1000)
+	want("ScrollBy alone", -150, 0)
+	wheelAt(own, 0, 50)
+	want("a kind taking the wheel", -150, 0)
+	if wheeled != 1 {
+		t.Errorf("kind taking the wheel got %d scroll events", wheeled)
+	}
+	b.SetFlags(inner, FlagScrollable|FlagModal)
+	wheelAt(inner, 0, 100)
+	want("modal inner", -150, 0)
+}
+
 func TestRemoveAndText(t *testing.T) {
 	f := newFixture(t)
 	if err := f.k.RemoveNode(f.scroll); err != nil {

@@ -42,7 +42,9 @@ const (
 	FlagFocusable
 	// FlagScrollable makes the scene scroll the node in response to scroll events by adjusting its
 	// [kui.LayoutStyle.Scroll], clamped to its content, also when layouts change its content or
-	// size. The node should clip (ClipX or ClipY).
+	// size. The node should clip (ClipX or ClipY). Scroll it cannot take, past the end of its
+	// content or along an axis it does not clip, goes on to its nearest scrollable ancestor, up
+	// to a modal or floating node. [Scene.ScrollBy] scrolls the node alone.
 	FlagScrollable
 	// FlagModal makes the node capture input while it is visible, i.e. a popup or dialog. Pointer
 	// input outside its subtree is discarded, focus traversal stays inside it, and pressing

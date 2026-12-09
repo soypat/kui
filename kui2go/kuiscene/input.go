@@ -302,10 +302,22 @@ func (scene *Scene) scroll(ev *kui.Event) {
 	if target < 0 || !scene.inModal(target) {
 		return
 	}
-	if scene.mem.flags[target]&FlagScrollable != 0 {
-		scene.scrollBy(target, ev.DX, ev.DY)
+	m := scene.mem
+	if m.flags[target]&FlagScrollable != 0 {
+		// What the target cannot take, at the end of its content, goes on to its scrollable
+		// ancestors, up to the modal node or a floating one: those do not scroll what is
+		// under them.
+		dx, dy := ev.DX, ev.DY
+		for i := target; i >= 0 && (dx != 0 || dy != 0); i = m.links[i].parent {
+			if m.flags[i]&FlagScrollable != 0 {
+				dx, dy = scene.scrollRest(i, dx, dy)
+			}
+			if i == scene.modal || floating(&m.style[i]) {
+				break
+			}
+		}
 	}
-	if scene.kinds[scene.mem.kind[target]].Sense&gesture.SenseScroll != 0 {
+	if scene.kinds[m.kind[target]].Sense&gesture.SenseScroll != 0 {
 		scene.emitAt(target, NodeEvent(*ev))
 	}
 }
@@ -319,22 +331,35 @@ func (scene *Scene) ScrollBy(h kui.Handle, dx, dy float32) bool {
 }
 
 func (scene *Scene) scrollBy(i int32, dx, dy float32) bool {
+	prev := scene.mem.style[i].Scroll
+	scene.scrollRest(i, dx, dy)
+	return scene.mem.style[i].Scroll != prev
+}
+
+// scrollRest scrolls node i as [Scene.ScrollBy] does and returns the part of dx, dy it did
+// not take: all of an axis it does not clip, the part past the end of its content of one it
+// does.
+func (scene *Scene) scrollRest(i int32, dx, dy float32) (restX, restY float32) {
 	m := scene.mem
 	content := m.tree.Content[i]
 	style := &m.style[i]
 	box := m.box[i]
 	prev := style.Scroll
+	restX, restY = dx, dy
 	if style.ClipX {
-		style.Scroll.X = clampScroll(style.Scroll.X-dx, content.W-box.W)
+		want := style.Scroll.X - dx
+		style.Scroll.X = clampScroll(want, content.W-box.W)
+		restX = style.Scroll.X - want
 	}
 	if style.ClipY {
-		style.Scroll.Y = clampScroll(style.Scroll.Y-dy, content.H-box.H)
+		want := style.Scroll.Y - dy
+		style.Scroll.Y = clampScroll(want, content.H-box.H)
+		restY = style.Scroll.Y - want
 	}
-	if style.Scroll == prev {
-		return false
+	if style.Scroll != prev {
+		scene.invalidate()
 	}
-	scene.invalidate()
-	return true
+	return restX, restY
 }
 
 // clampScroll clamps a child offset to [-overflow, 0].
