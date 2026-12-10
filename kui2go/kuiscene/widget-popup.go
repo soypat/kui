@@ -44,6 +44,9 @@ func (w *WidgetBuilder) updatePopup(k *Scene, n kui.Handle, e *NodeEvent) {
 // Tooltip adds a tooltip showing s below widget n after the pointer rests over n for
 // [Theme.TooltipDelay]. n's kind must sense hover ([gesture.SenseHover]) and update on hover
 // events like the widgets of [WidgetBuilder] do: buttons, check boxes, entries and sliders.
+// While n is disabled ([FlagDisabled]) it still senses hover, and nothing else, so the tooltip
+// shows: set its text ([Scene.SetText]) to tell why n is disabled. n keeps sensing hover while
+// disabled if the tooltip is removed ([Scene.RemoveNode]).
 func (w *WidgetBuilder) Tooltip(n kui.Handle, s string) kui.Handle {
 	vis := w.textVisual(w.theme.Text.Color)
 	vis.Background = w.theme.Tooltip
@@ -58,6 +61,7 @@ func (w *WidgetBuilder) Tooltip(n kui.Handle, s string) kui.Handle {
 	if h != 0 {
 		b.Fail(w.scene.SetText(h, s))
 		b.SetFlags(h, FlagHidden)
+		w.scene.hoverDisabled(n)
 	}
 	return h
 }

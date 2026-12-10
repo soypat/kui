@@ -110,7 +110,7 @@ func (w *WidgetBuilder) paintSlider(k *Scene, n kui.Handle, l *kui.DrawList) {
 	track.W = thumbX - x0
 	l.Rect(n, track, w.theme.Accent, radius)
 	c := w.theme.Accent
-	if k.State(n)&(stateHovered|statePressed) != 0 {
+	if k.State(n)&(stateHovered|statePressed) != 0 && k.Flags(n)&FlagDisabled == 0 { // Disabled, hovered for its tooltip.
 		c = w.theme.ButtonHover
 	}
 	l.Circle(n, kui.Point{X: thumbX, Y: box.Y + box.H/2}, box.H/2, c)

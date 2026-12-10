@@ -163,10 +163,13 @@ func (k *Scene) pointer(ev *kui.Event) {
 	for i := range gs {
 		g := &gs[i]
 		k.deliver(g)
-		if g.Source == 0 && (g.Kind == gesture.HoverIn || g.Kind == gesture.HoverOut) {
+		if (g.Kind == gesture.HoverIn || g.Kind == gesture.HoverOut) && g.Source == 0 {
 			cursor = kui.CursorDefault
-			if j, err := k.resolve(g.Node); err == nil && g.Kind == gesture.HoverIn {
-				cursor = k.kinds[k.mem.kind[j]].Cursor
+			if g.Kind == gesture.HoverIn {
+				// A disabled node hovered for its tooltip keeps the default cursor.
+				if j, err := k.resolve(g.Node); err == nil && k.mem.flags[j]&FlagDisabled == 0 {
+					cursor = k.kinds[k.mem.kind[j]].Cursor
+				}
 			}
 		}
 	}
@@ -185,10 +188,22 @@ func (scene *Scene) deliver(g *gesture.Event) {
 		return
 	} else if err != nil {
 		return // The node was removed during the gesture.
-	} else if !scene.receivesInput(i) && g.Kind != gesture.Release && g.Kind != gesture.DragEnd && g.Kind != gesture.HoverOut {
-		// The node was hidden or disabled during the gesture, or a modal node shown: it only
-		// learns that the gesture ended.
-		return
+	}
+	// Kinds first, so gestures that are always delivered skip walking i's ancestors.
+	switch g.Kind {
+	case gesture.Release, gesture.DragEnd, gesture.HoverOut:
+		// A node hidden or disabled during the gesture, or outside a modal node shown since,
+		// still learns that the gesture ended.
+	case gesture.HoverIn, gesture.HoverMove:
+		// i comes from this event's hit query (scene.Hover), which only finds nodes that can be
+		// hovered: check again only if the tree changed since the hit index was built.
+		if scene.needLayout && !scene.receivesHover(i) {
+			return
+		}
+	default:
+		if !scene.receivesInput(i) {
+			return // Hidden or disabled during the gesture, or a modal node shown.
+		}
 	}
 	switch g.Kind {
 	case gesture.DragStart, gesture.Drag, gesture.DragEnd:

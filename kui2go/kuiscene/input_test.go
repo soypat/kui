@@ -281,3 +281,90 @@ func TestSetTextAliasing(t *testing.T) {
 		t.Fatalf("got %q and %q", k.Text(src), k.Text(dst))
 	}
 }
+
+// newDeepScene returns a scene whose only hit testable node, the returned leaf, fills the
+// viewport under depth nested boxes, the outermost of them modal if modal is set. The leaf's
+// kind senses presses, hover and drags, and has no Update so that benchmarks measure routing.
+func newDeepScene(tb testing.TB, depth int, modal bool) (k *Scene, leaf kui.Handle) {
+	eng := new(kui2go.LayoutBasic)
+	err := eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 64, FontMeasurer: kui2go.TextMono{CharWidth: 8, LineHeight: 16}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	k = new(Scene)
+	err = k.Configure(Config{
+		Memory:    NewMemory(MemoryConfig{MaxNodes: 63, TextBytes: 64, MaxEvents: 64}),
+		Engine:    eng,
+		Viewport:  kui.Size{W: 300, H: 200},
+		RootStyle: kui.LayoutStyle{Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	kind, err := k.RegisterKind(KindSpec{Sense: gesture.SensePress | gesture.SenseHover | gesture.SenseDrag})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	b := k.Builder()
+	b.SetPanic(true)
+	style := kui.LayoutStyle{Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)}
+	n := k.Root()
+	for d := range depth {
+		n = b.Box(n, &style, &Visual{})
+		if d == 0 && modal {
+			b.SetFlags(n, FlagModal)
+		}
+	}
+	return k, b.Node(n, kind, &style, &Visual{})
+}
+
+var benchModes = []struct {
+	name  string
+	modal bool
+}{{"plain", false}, {"modal", true}}
+
+// BenchmarkHoverMove measures routing a pointer move over a deeply nested node it hovers.
+func BenchmarkHoverMove(b *testing.B) {
+	for _, mode := range benchModes {
+		b.Run(mode.name, func(b *testing.B) {
+			k, leaf := newDeepScene(b, 20, mode.modal)
+			evs := make([]kui.Event, 1)
+			evs[0] = at(1, events.PointerMove(100, 100, 0))
+			k.Step(1, evs, nil)
+			if !slices.ContainsFunc(k.Events(), func(e NodeEvent) bool { return e.Node == leaf && e.Kind == gesture.HoverIn }) {
+				b.Fatalf("leaf not hovered: %v", kinds(k.Events()))
+			}
+			now := int64(1)
+			b.ReportAllocs()
+			for b.Loop() {
+				now++
+				evs[0] = at(now, events.PointerMove(100+float32(now&1), 100, 0))
+				k.Step(now, evs, nil)
+			}
+		})
+	}
+}
+
+// BenchmarkDrag measures routing a pointer move dragging a deeply nested node.
+func BenchmarkDrag(b *testing.B) {
+	for _, mode := range benchModes {
+		b.Run(mode.name, func(b *testing.B) {
+			k, leaf := newDeepScene(b, 20, mode.modal)
+			evs := make([]kui.Event, 1)
+			evs[0] = at(1, events.PointerDown(150, 100, kui.ButtonPrimary))
+			k.Step(1, evs, nil)
+			evs[0] = at(2, events.PointerMove(50, 100, 0))
+			k.Step(2, evs, nil)
+			if !slices.ContainsFunc(k.Events(), func(e NodeEvent) bool { return e.Node == leaf && e.Kind == gesture.DragStart }) {
+				b.Fatalf("leaf not dragged: %v", kinds(k.Events()))
+			}
+			now := int64(2)
+			b.ReportAllocs()
+			for b.Loop() {
+				now++
+				evs[0] = at(now, events.PointerMove(50+100*float32(now&1), 100, 0))
+				k.Step(now, evs, nil)
+			}
+		})
+	}
+}

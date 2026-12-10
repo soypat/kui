@@ -141,6 +141,7 @@ func (scene *Scene) computeGeometry() {
 	hits.n = 0
 	scene.modal = -1
 	focusable := false
+	focus, _ := scene.resolve(scene.focus) // -1 for none, matching no node.
 	stack := m.stack[:0]
 	for _, r := range m.roots {
 		if scene.disabledAbove(r.node) {
@@ -152,12 +153,17 @@ func (scene *Scene) computeGeometry() {
 			stack = stack[:len(stack)-1]
 			f := m.flags[i]
 			if f&FlagDisabled != 0 {
-				continue // Disabled subtrees receive no input.
+				// Disabled subtrees receive no input; a disabled node with a tooltip senses
+				// hover, so the tooltip shows. Its kind senses hover, see hoverDisabled.
+				if f&flagHoverDisabled != 0 {
+					hits.add(m.box[i].Intersect(m.clip[i]), gesture.SenseHover, i)
+				}
+				continue
 			}
 			if f&FlagModal != 0 {
 				scene.modal = i
 			}
-			focusable = focusable || scene.focus == scene.handle(i)
+			focusable = focusable || i == focus
 			sense := scene.kinds[m.kind[i]].Sense
 			if f&FlagScrollable != 0 {
 				sense |= gesture.SenseScroll
@@ -174,7 +180,7 @@ func (scene *Scene) computeGeometry() {
 	}
 	// Focus can only stay on nodes that can receive input: not under a hidden or disabled
 	// ancestor, nor outside the modal node.
-	if f, err := scene.resolve(scene.focus); err == nil && (!focusable || !scene.inModal(f)) {
+	if focus >= 0 && (!focusable || !scene.inModal(focus)) {
 		scene.changeFocus(0)
 	}
 }

@@ -50,12 +50,13 @@ func (w *WidgetBuilder) paintCheck(k *Scene, n kui.Handle, l *kui.DrawList) {
 	size := w.theme.CheckSize
 	sq := kui.Rect{X: box.X, Y: box.Y + (box.H-size)/2, W: size, H: size}
 	c := w.theme.CheckBox
-	if k.State(n)&stateHovered != 0 {
+	st := k.State(n)
+	if st&stateHovered != 0 && k.Flags(n)&FlagDisabled == 0 { // Disabled, hovered for its tooltip.
 		c = w.theme.ButtonHover
 	}
 	radius := kui.Radius(w.theme.Radius / 2)
 	l.Rect(n, sq, c, radius)
-	if w.Checked(n) {
+	if st&stateChecked != 0 {
 		inset := size / 4
 		l.Rect(n, kui.Rect{X: sq.X + inset, Y: sq.Y + inset, W: size - 2*inset, H: size - 2*inset}, w.theme.CheckMark, radius)
 	}

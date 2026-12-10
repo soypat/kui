@@ -37,6 +37,7 @@ const (
 	// FlagHidden excludes the node and its descendants from layout, painting and input.
 	FlagHidden Flags = 1 << iota
 	// FlagDisabled excludes the node from input and focus. Its kind may paint it differently.
+	// A disabled widget with a tooltip still senses hover, see [WidgetBuilder.Tooltip].
 	FlagDisabled
 	// FlagFocusable makes the node reachable by keyboard focus traversal.
 	FlagFocusable
@@ -52,7 +53,12 @@ const (
 	// order is active.
 	FlagModal
 	flagAllocated
+	// flagHoverDisabled makes the node sense hover while disabled too: it has a tooltip.
+	flagHoverDisabled
 )
+
+// flagsInternal are the scene's own flags: [Scene.Flags] hides them, [Scene.SetFlags] keeps them.
+const flagsInternal = flagAllocated | flagHoverDisabled
 
 // Visual holds the visual style of a node, used by kind painters.
 type Visual struct {
@@ -472,7 +478,7 @@ func (scene *Scene) Kind(h kui.Handle) Kind {
 // Flags returns the flags of node h.
 func (scene *Scene) Flags(h kui.Handle) Flags {
 	if i, err := scene.resolve(h); err == nil {
-		return scene.mem.flags[i] &^ flagAllocated
+		return scene.mem.flags[i] &^ flagsInternal
 	}
 	return 0
 }
@@ -483,8 +489,9 @@ func (scene *Scene) SetFlags(h kui.Handle, f Flags) error {
 	if err != nil {
 		return err
 	}
-	f = f&^flagAllocated | flagAllocated
-	if f != scene.mem.flags[i] {
+	old := scene.mem.flags[i]
+	f = f&^flagsInternal | old&flagsInternal
+	if f != old {
 		scene.mem.flags[i] = f
 		if scene.focus == h && f&(FlagHidden|FlagDisabled|FlagFocusable) != FlagFocusable {
 			scene.changeFocus(0)
@@ -763,13 +770,40 @@ func (scene *Scene) SetFocus(h kui.Handle) error {
 // receivesInput reports whether node i can receive input: neither it nor its ancestors are
 // hidden or disabled, and it is inside the active modal node if any.
 func (scene *Scene) receivesInput(i int32) bool {
+	return scene.mem.flags[i]&(FlagHidden|FlagDisabled) == 0 && scene.aboveReceives(i)
+}
+
+// receivesHover reports whether node i can be hovered: as [Scene.receivesInput], but i itself
+// may be disabled if it has a tooltip (flagHoverDisabled).
+func (scene *Scene) receivesHover(i int32) bool {
+	f := scene.mem.flags[i]
+	if f&flagHoverDisabled != 0 {
+		f &^= FlagDisabled
+	}
+	return f&(FlagHidden|FlagDisabled) == 0 && scene.aboveReceives(i)
+}
+
+// aboveReceives reports whether none of node i's ancestors are hidden or disabled, and i is
+// inside the active modal node if any.
+func (scene *Scene) aboveReceives(i int32) bool {
 	m := scene.mem
-	for j := i; j >= 0; j = m.links[j].parent {
+	for j := m.links[i].parent; j >= 0; j = m.links[j].parent {
 		if m.flags[j]&(FlagHidden|FlagDisabled) != 0 {
 			return false
 		}
 	}
 	return scene.inModal(i)
+}
+
+// hoverDisabled makes node h sense hover while disabled too, so its tooltip shows. It does
+// nothing if h's kind does not sense hover.
+func (scene *Scene) hoverDisabled(h kui.Handle) {
+	i, err := scene.resolve(h)
+	if err != nil || scene.mem.flags[i]&flagHoverDisabled != 0 || scene.kinds[scene.mem.kind[i]].Sense&gesture.SenseHover == 0 {
+		return
+	}
+	scene.mem.flags[i] |= flagHoverDisabled
+	scene.invalidate()
 }
 
 // Builder returns the scene's builder. See [Builder].

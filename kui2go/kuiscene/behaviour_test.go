@@ -147,6 +147,12 @@ var behaviours = []behaviour{
 	{name: "tooltip hides on leaving widget", given: ops(hover("btn"), wait(700*ms)), when: ops(hover("lbl")), then: then(shown("tip", false))},
 	{name: "tooltip hides on press", given: ops(hover("btn"), wait(700*ms)), when: ops(press("btn")), then: then(shown("tip", false))},
 	{name: "tooltip does not show after leaving early", when: ops(hover("btn"), quick(hover("lbl")), wait(700*ms)), then: then(shown("tip", false))},
+	// A disabled widget's tooltip shows, so it can tell why; the widget still takes no input.
+	{name: "disabled button's tooltip shows after resting", given: ops(disable("btn")), when: ops(hover("btn"), wait(700*ms)), then: then(shown("tip", true))},
+	{name: "disabled button's tooltip hides on leaving", given: ops(disable("btn"), hover("btn"), wait(700*ms)), when: ops(hover("lbl")), then: then(shown("tip", false))},
+	{name: "disabled button with tooltip ignores press", given: ops(disable("btn"), hover("btn"), wait(700*ms)), when: ops(press("btn"), quick(release("btn"))), then: then(emitsN("btn", EventActivate, 0), emitsN("btn", gesture.Press, 0), focused(""))},
+	{name: "button disabled then enabled shows its tooltip", given: ops(disable("btn"), enable("btn")), when: ops(hover("btn"), wait(700*ms)), then: then(shown("tip", true))},
+	{name: "disabled check box without tooltip senses no hover", given: ops(disable("chk")), when: ops(hover("chk"), wait(700*ms)), then: then(silent("chk"))},
 
 	// Idle UIs are quiet so hosts can sleep.
 	{name: "idle UI emits nothing", when: ops(wait(2500 * ms)), then: then(noEvents(), noRepaint())},

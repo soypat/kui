@@ -81,11 +81,12 @@ var laws = []law{
 		},
 	},
 	{
-		name: "disabled widget ignores input",
+		name: "disabled widget ignores input but hover for its tooltip",
 		pre:  func(u *widgetUI) bool { return true },
 		run: func(t testing.TB, u *widgetUI, r *rand.Rand) {
 			name := pick(r, focusables)
 			h := u.named[ref(name)]
+			tip := u.w.tooltipOf(h) != 0
 			before := u.value(name)
 			u.apply(t, disable(name))
 			for range 12 {
@@ -94,7 +95,7 @@ var laws = []law{
 					o.kind = opWait // Keep the widget disabled.
 				}
 				for _, e := range u.apply(t, o) {
-					if e.Node == h && slices.Contains(interactions, e.Kind) {
+					if e.Node == h && !(tip && e.Kind == gesture.HoverIn) && slices.Contains(interactions, e.Kind) {
 						u.fatalf(t, "disabled %s got %v", name, EventKindString(e.Kind))
 					}
 				}
