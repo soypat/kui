@@ -1,6 +1,10 @@
 package kuicogent
 
-import "github.com/soypat/kui"
+import (
+	"unicode/utf8"
+
+	"github.com/soypat/kui"
+)
 
 var _ kui.FontMeasurer = (*FontMeasurer)(nil)
 
@@ -22,4 +26,15 @@ func NewFontMeasurer() *FontMeasurer {
 func (m *FontMeasurer) Measure(s string, st *kui.TextStyle) (w, h float32) {
 	lines := m.text.lines(s, float32(st.Size), nil)
 	return lines.Bounds.Size().X, lines.LineHeight
+}
+
+// MeasureRunes implements [kui.FontMeasurer]. It shapes every prefix of s, since shaping makes
+// the width of a text differ from the sum of its glyphs'.
+func (m *FontMeasurer) MeasureRunes(dst []float32, s string, st *kui.TextStyle) (n int) {
+	for end := 0; n < len(dst) && end < len(s); n++ {
+		_, size := utf8.DecodeRuneInString(s[end:])
+		end += size
+		dst[n], _ = m.Measure(s[:end], st)
+	}
+	return n
 }

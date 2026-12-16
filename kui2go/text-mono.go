@@ -21,3 +21,12 @@ func (m TextMono) Measure(s string, st *kui.TextStyle) (w, h float32) {
 	n := kui.Scalar(utf8.RuneCountInString(s))
 	return n * (m.CharWidth + kui.Scalar(st.LetterSpacing)), m.LineHeight
 }
+
+// MeasureRunes implements [kui.FontMeasurer].
+func (m TextMono) MeasureRunes(dst []float32, s string, st *kui.TextStyle) int {
+	n := min(len(dst), utf8.RuneCountInString(s))
+	for i := range dst[:n] {
+		dst[i] = kui.Scalar(i+1) * (m.CharWidth + kui.Scalar(st.LetterSpacing))
+	}
+	return n
+}

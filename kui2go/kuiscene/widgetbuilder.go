@@ -122,6 +122,7 @@ type WidgetBuilder struct {
 	kinds    WidgetKinds
 	edit     edit
 	insert   []byte
+	widths   [64]float32 // Scratch of offsetAt, which measures text this many runes at a time.
 }
 
 // Configure registers the widget kinds on scene, which must be configured. Call it once after

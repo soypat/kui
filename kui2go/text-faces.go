@@ -1,6 +1,10 @@
 package kui2go
 
-import "github.com/soypat/kui"
+import (
+	"unicode/utf8"
+
+	"github.com/soypat/kui"
+)
 
 var _ kui.FontMeasurer = TextFaces(nil)
 
@@ -24,11 +28,26 @@ func (fs TextFaces) Measure(s string, st *kui.TextStyle) (w, h float32) {
 	if f == nil {
 		return 0, 0
 	}
-	width := 0
-	for _, r := range s {
-		_, _, _, _, _, advance, _ := f.Glyph(st.Size, r)
-		width += advance + int(st.LetterSpacing)
-	}
+	width, runes := f.Advances(nil, st.Size, s)
 	_, lineHeight := f.Metrics(st.Size)
-	return float32(width), float32(lineHeight)
+	return float32(width + runes*int(st.LetterSpacing)), float32(lineHeight)
+}
+
+// MeasureRunes implements [kui.FontMeasurer]. Text of a font without a face has no width.
+func (fs TextFaces) MeasureRunes(dst []float32, s string, st *kui.TextStyle) int {
+	f := fs.Face(st.FontID)
+	if f == nil {
+		n := min(len(dst), utf8.RuneCountInString(s))
+		clear(dst[:n])
+		return n
+	} else if len(dst) == 0 {
+		return 0 // A nil dst would measure all of s.
+	}
+	_, n := f.Advances(dst, st.Size, s)
+	var width float32
+	for i, advance := range dst[:n] {
+		width += advance + float32(st.LetterSpacing)
+		dst[i] = width
+	}
+	return n
 }

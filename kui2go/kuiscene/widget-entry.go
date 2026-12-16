@@ -280,15 +280,20 @@ func (w *WidgetBuilder) offsetAt(n kui.Handle, x float32) int {
 	st := &k.Visual(n).Text
 	x += w.edit.scroll - k.Style(n).Padding.Left
 	best, bestDist := 0, abs(x)
-	try := func(i int) {
-		if d := abs(w.measure(s[:i], st) - x); d < bestDist {
-			best, bestDist = i, d
+	for i := 0; i < len(s); {
+		n := w.measurer.MeasureRunes(w.widths[:], s[i:], st)
+		if n == 0 {
+			break
 		}
+		for _, width := range w.widths[:n] {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+			if d := abs(width - x); d < bestDist {
+				best, bestDist = i, d
+			}
+		}
+		x -= w.widths[n-1] // The next runes are measured from the end of these.
 	}
-	for i := range s {
-		try(i)
-	}
-	try(len(s))
 	return best
 }
 

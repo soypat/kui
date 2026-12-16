@@ -30,6 +30,9 @@ func (f *testFace) Glyph(size uint16, r rune) (mask []byte, w, h, dx, dy, advanc
 	return f.buf[:w*h], w, h, 0, -int(size) * 3 / 4, w + 1, true
 }
 
+// Advances is not used by painters.
+func (f *testFace) Advances([]float32, uint16, string) (width, runes int) { panic("unused") }
+
 // testImages holds 2 by 2 images: red, green, blue and white pixels, tinted by id.
 type testImages struct{ pix [4][16]byte }
 

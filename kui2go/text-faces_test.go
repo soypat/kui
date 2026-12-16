@@ -2,6 +2,7 @@ package kui2go
 
 import (
 	"testing"
+	"unicode/utf8"
 
 	"github.com/soypat/kui"
 )
@@ -13,6 +14,19 @@ func (fixedFace) Metrics(uint16) (ascent, lineHeight int) { return 10, 13 }
 
 func (fixedFace) Glyph(_ uint16, r rune) (mask []byte, w, h, dx, dy, advance int, ok bool) {
 	return nil, 0, 0, 0, 0, 8, r < 128
+}
+
+func (fixedFace) Advances(dst []float32, _ uint16, s string) (width, runes int) {
+	for range s {
+		if dst != nil && runes == len(dst) {
+			break
+		} else if dst != nil {
+			dst[runes] = 8
+		}
+		width += 8
+		runes++
+	}
+	return width, runes
 }
 
 func TestTextFaces(t *testing.T) {
@@ -28,7 +42,36 @@ func TestTextFaces(t *testing.T) {
 		t.Fatal("Face")
 	}
 	st := kui.TextStyle{}
-	if allocs := testing.AllocsPerRun(100, func() { faces.Measure("hello", &st) }); allocs != 0 {
+	dst := make([]float32, 8)
+	if allocs := testing.AllocsPerRun(100, func() { faces.Measure("hello", &st); faces.MeasureRunes(dst, "hello", &st) }); allocs != 0 {
 		t.Fatal("allocations:", allocs)
+	}
+}
+
+// TestMeasureRunes checks measurers measure every prefix of a text as Measure does.
+func TestMeasureRunes(t *testing.T) {
+	const text = "héllo, 世\xff!"
+	for name, m := range map[string]kui.FontMeasurer{
+		"faces": TextFaces{fixedFace{}},
+		"mono":  TextMono{CharWidth: 7.5, LineHeight: 13},
+	} {
+		for _, st := range []kui.TextStyle{{}, {LetterSpacing: 2}, {FontID: 1}} {
+			all := utf8.RuneCountInString(text)
+			for room := range all + 2 {
+				dst := make([]float32, room)
+				n := m.MeasureRunes(dst, text, &st)
+				if n != min(room, all) {
+					t.Fatalf("%s: measured %d runes of %d with room for %d", name, n, all, room)
+				}
+				end := 0
+				for i, got := range dst[:n] {
+					_, size := utf8.DecodeRuneInString(text[end:])
+					end += size
+					if want, _ := m.Measure(text[:end], &st); got != want {
+						t.Errorf("%s %+v: rune %d ends at %v, want %v", name, st, i, got, want)
+					}
+				}
+			}
+		}
 	}
 }

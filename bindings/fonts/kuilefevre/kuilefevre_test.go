@@ -1,15 +1,20 @@
 package kuilefevre
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/soypat/kui"
 	"github.com/soypat/kui/kui2go"
+	"github.com/soypat/kui/kui2go/kuiscene"
 	"github.com/soypat/lefevre"
 	"golang.org/x/image/font/gofont/goregular"
 )
 
-func goRegular(t *testing.T) *Face {
+func goRegular(t testing.TB) *Face {
 	t.Helper()
 	fnt := new(lefevre.Font)
 	if err := fnt.LoadBytes(goregular.TTF, 0); err != nil {
@@ -79,16 +84,110 @@ func TestAdvances(t *testing.T) {
 	}
 }
 
+// TestAdvancesOfText checks text advances by its glyphs' advances.
+func TestAdvancesOfText(t *testing.T) {
+	const text = "Hello, wörld 世!" // The font has no glyph for 世.
+	face := goRegular(t)
+	for _, size := range []uint16{13, 30} {
+		var want []float32
+		var sum int
+		for _, r := range text {
+			_, _, _, _, _, adv, _ := face.Glyph(size, r)
+			want = append(want, float32(adv))
+			sum += adv
+		}
+		if w, n := face.Advances(nil, size, text); w != sum || n != len(want) {
+			t.Errorf("size %d: advance %d of %d runes, want %d of %d", size, w, n, sum, len(want))
+		}
+		dst := make([]float32, len(want)+1)
+		if w, n := face.Advances(dst, size, text); w != sum || !slices.Equal(dst[:n], want) {
+			t.Errorf("size %d: advances %v sum %d, want %v sum %d", size, dst[:n], w, want, sum)
+		}
+		if w, n := face.Advances(dst[:2], size, text); n != 2 || float32(w) != want[0]+want[1] {
+			t.Errorf("size %d: advance %d of %d runes with room for 2", size, w, n)
+		}
+	}
+	if w, n := new(Face).Advances(nil, 13, text); w != 0 || n != utf8.RuneCountInString(text) {
+		t.Errorf("unconfigured face: advance %d of %d runes", w, n)
+	}
+}
+
 func TestAllocs(t *testing.T) {
 	face := goRegular(t)
 	faces := kui2go.TextFaces{face}
 	st := kui.TextStyle{Size: 13}
+	dst := make([]float32, 8)
 	allocs := testing.AllocsPerRun(100, func() {
 		face.Glyph(13, 'g')
 		face.Metrics(13)
 		faces.Measure("hello", &st)
+		faces.MeasureRunes(dst, "hello", &st)
 	})
 	if allocs != 0 {
 		t.Fatal("allocations:", allocs)
+	}
+}
+
+// benchText returns n runes of ASCII text.
+func benchText(n int) string { return strings.Repeat("/home/user/Some videos, ", n/24+1)[:n] }
+
+func BenchmarkMeasure(b *testing.B) {
+	faces := kui2go.TextFaces{goRegular(b)}
+	st := kui.TextStyle{Size: 13}
+	for _, n := range []int{16, 80} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			s := benchText(n)
+			b.ReportAllocs()
+			for b.Loop() {
+				faces.Measure(s, &st)
+			}
+		})
+	}
+}
+
+// BenchmarkEntryDrag measures selecting text of an entry by dragging, per pointer move.
+func BenchmarkEntryDrag(b *testing.B) {
+	faces := kui2go.TextFaces{goRegular(b)}
+	for _, n := range []int{80, 1024} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			var eng kui2go.LayoutBasic
+			var scene kuiscene.Scene
+			var widgets kuiscene.WidgetBuilder
+			var events kui.EventBuilder
+			err := eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 8, FontMeasurer: faces})
+			if err == nil {
+				err = scene.Configure(kuiscene.Config{
+					Memory:    kuiscene.NewMemory(kuiscene.MemoryConfig{MaxNodes: 7, TextBytes: 2 * n, MaxEvents: 16}),
+					Engine:    &eng,
+					Viewport:  kui.Size{W: 10000, H: 100},
+					RootStyle: kui.LayoutStyle{Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)},
+				})
+			}
+			if err == nil {
+				err = widgets.Configure(&scene, kuiscene.WidgetConfig{FontMeasurer: faces})
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+			entry := widgets.Entry(scene.Root(), benchText(n), n)
+			var now int64
+			step := func(ev kui.Event) {
+				now += 1e6
+				ev.Time = now
+				if err := scene.Step(now, []kui.Event{ev}, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+			step(events.PointerMove(10, 10, 0))
+			step(events.PointerDown(10, 10, kui.ButtonPrimary))
+			step(events.PointerMove(200, 10, 0))
+			if lo, hi := widgets.Selection(entry); lo == hi {
+				b.Fatal("dragging selected nothing")
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				step(events.PointerMove(200+float32(now/1e6&1)*50, 10, 0))
+			}
+		})
 	}
 }

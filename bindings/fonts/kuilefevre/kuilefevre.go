@@ -114,6 +114,25 @@ func (f *Face) Metrics(size uint16) (ascent, lineHeight int) {
 	return int(math.Round(float64(asc) * scale)), int(math.Round(float64(int(asc)-int(desc)+int(gap)) * scale))
 }
 
+// Advances implements [kui.FontFace]. Advances are defined for any size and rune, rasterized or not.
+func (f *Face) Advances(dst []float32, size uint16, s string) (width, runes int) {
+	for _, r := range s {
+		if dst != nil && runes == len(dst) {
+			break
+		}
+		advance := 0
+		if f.font != nil {
+			advance = kui.FontAdvance(f.font, f.font.GlyphID(r), size)
+		}
+		if dst != nil {
+			dst[runes] = float32(advance)
+		}
+		width += advance
+		runes++
+	}
+	return width, runes
+}
+
 // Glyph returns the rasterized mask of r. ok is false if r was not rasterized at size, in which
 // case advance is still r's advance so the pen moves as [kui2go.TextFaces] measures.
 func (f *Face) Glyph(size uint16, r rune) (mask []byte, w, h, dx, dy, advance int, ok bool) {

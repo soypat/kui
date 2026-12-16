@@ -34,17 +34,25 @@ func FontAdvance(f Font, glyph uint16, size uint16) int {
 type FontFace interface {
 	// Metrics returns the distance from the top of a line to the baseline and the line height, in pixels.
 	Metrics(size uint16) (ascent, lineHeight int)
+	// Advances returns the pen advance of s at size pixels and its number of runes. Each rune
+	// advances as Glyph reports, including those the face has no glyph for. If dst is not nil
+	// the advance of rune i is written to dst[i], and Advances stops once dst is full.
+	Advances(dst []float32, size uint16, s string) (width, runes int)
 	// Glyph returns the alpha coverage mask of r: w*h bytes in row major order. (dx, dy) is the
 	// offset of the mask's top left corner from the pen position on the baseline and advance is
 	// the horizontal pen advance. ok is false if the face has no glyph for r.
 	Glyph(size uint16, r rune) (mask []byte, w, h, dx, dy, advance int, ok bool)
 }
 
-// FontMeasurer measures text. Implementations must not allocate nor retain s.
+// FontMeasurer measures text. Implementations must not allocate nor retain their arguments.
 type FontMeasurer interface {
 	// Measure returns the width and height of s laid out on a single line. The height of
 	// the empty string is the height of a line.
 	Measure(s string, st *TextStyle) (w, h float32)
+	// MeasureRunes writes to dst[i] the width of s up to and including its rune i, as Measure
+	// returns for that prefix: where the caret after it goes. It stops once dst is full and
+	// returns the number of runes measured.
+	MeasureRunes(dst []float32, s string, st *TextStyle) int
 }
 
 // TextLine is a laid out line of a node's text, see [Tree].
