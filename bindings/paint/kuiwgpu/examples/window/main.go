@@ -57,13 +57,8 @@ func main() {
 	defer device.Release()
 	gpuQueue := device.GetQueue()
 	defer gpuQueue.Release()
-	caps := surface.GetCapabilities(adapter)
-	surfaceCfg := wgpu.SurfaceConfiguration{
-		Usage:       wgpu.TextureUsageRenderAttachment,
-		Format:      pickFormat(caps.Formats),
-		PresentMode: wgpu.PresentModeFifo,
-		AlphaMode:   caps.AlphaModes[0],
-	}
+	var screen kuiwgpu.Surface
+	check(screen.Configure(kuiwgpu.SurfaceConfig{Surface: surface, Adapter: adapter, Device: device}))
 
 	// Text: Go Regular rasterized at the theme's size, in logical and framebuffer pixels.
 	theme := kuiscene.DefaultTheme()
@@ -75,7 +70,7 @@ func main() {
 	faces := kui2go.TextFaces{&face}
 
 	var painter kuiwgpu.Painter
-	check(painter.Configure(kuiwgpu.Config{Device: device, Queue: gpuQueue, Format: surfaceCfg.Format, Faces: faces}))
+	check(painter.Configure(kuiwgpu.Config{Device: device, Queue: gpuQueue, Format: screen.Format(), Faces: faces}))
 	defer painter.Close()
 
 	// The UI.
@@ -116,7 +111,7 @@ func main() {
 	// Each iteration steps and paints, then sleeps until input comes or a timer of the UI
 	// (tooltips, caret blinks) is due. The first one paints before waiting: Wayland shows
 	// windows, and sends their events, only once something was presented.
-	for ; !win.ShouldClose(); wait(&k, nanotime) {
+	for ; !win.ShouldClose(); in.Wait(k.NextDeadline()) {
 		in.Flush()
 		now := nanotime()
 		n := queue.DrainEvents(evs)
@@ -150,66 +145,11 @@ func main() {
 			log.Println("paint:", err)
 		}
 		fbw, fbh := in.FramebufferSize()
-		if fbw <= 0 || fbh <= 0 {
-			continue // Minimized.
-		}
-		if surfaceCfg.Width != uint32(fbw) || surfaceCfg.Height != uint32(fbh) {
-			surfaceCfg.Width, surfaceCfg.Height = uint32(fbw), uint32(fbh)
-			surface.Configure(device, &surfaceCfg)
-		}
-		if err := present(surface, &painter, &drawList, fbw, fbh, in.Scale()); err != nil {
+		if err := screen.Present(&painter, &drawList, fbw, fbh, in.Scale()); err != nil {
 			log.Println("present:", err)
-			surface.Configure(device, &surfaceCfg) // Outdated or lost: try again next frame.
 			k.Repaint()
 		}
 	}
-}
-
-// wait sleeps until GLFW has events or the next timer of k is due.
-func wait(k *kuiscene.Scene, nanotime func() int64) {
-	if deadline, timer := k.NextDeadline(); timer {
-		glfw.WaitEventsTimeout(max(float64(deadline-nanotime())/1e9, 0))
-	} else {
-		glfw.WaitEvents()
-	}
-}
-
-// present paints l on the surface's next texture and shows it.
-func present(surface *wgpu.Surface, painter *kuiwgpu.Painter, l *kui.DrawList, width, height int, scale float32) error {
-	st, err := surface.TryGetCurrentTexture()
-	if err != nil {
-		return err
-	}
-	tex, ok := st.Get()
-	if !ok {
-		if tex != nil {
-			tex.Release()
-		}
-		return fmt.Errorf("surface texture status %v", st.Status)
-	}
-	defer tex.Release() // After Present.
-	view, err := tex.TryCreateView(nil)
-	if err != nil {
-		return err
-	}
-	defer view.Release()
-	painter.Clear(kui.RGB(0, 0, 0))
-	if err := painter.Paint(view, l, width, height, scale); err != nil {
-		return err
-	}
-	surface.Present()
-	return nil
-}
-
-// pickFormat returns a surface format storing kui's colors as they are, if there is one:
-// sRGB formats blend in linear light.
-func pickFormat(formats []wgpu.TextureFormat) wgpu.TextureFormat {
-	for _, f := range formats {
-		if f == wgpu.TextureFormatBGRA8Unorm || f == wgpu.TextureFormatRGBA8Unorm {
-			return f
-		}
-	}
-	return formats[0]
 }
 
 func check(err error) {

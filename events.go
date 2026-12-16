@@ -71,12 +71,16 @@ func (e *Event) Resize() (w, h, scale float32) {
 
 // Coalesce checks if an incoming new event can be merged into a preexisting event e.
 // It returns true if the event was succesfully merged into e, in which case incoming may be discarded and replaced by e.
-// Events routed to different nodes are never merged.
+// Events routed to different nodes are never merged. Consecutive pointer moves keep the last position, scrolls
+// add their amounts and resizes keep the last size.
 func (e *Event) Coalesce(incoming Event) (coalesced bool) {
 	if e.Kind == incoming.Kind && e.Node == incoming.Node && e.Source == incoming.Source && e.KeyMods == incoming.KeyMods {
 		switch e.Kind {
 		case EventPointerMove:
 			e.Time, e.X, e.Y = incoming.Time, incoming.X, incoming.Y
+			coalesced = true
+		case EventResize:
+			e.Time, e.X, e.Y, e.DX = incoming.Time, incoming.X, incoming.Y, incoming.DX
 			coalesced = true
 		case EventScroll:
 			e.Time, e.X, e.Y = incoming.Time, incoming.X, incoming.Y

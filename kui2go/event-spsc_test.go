@@ -530,4 +530,14 @@ func TestEventSPSCCoalesce(t *testing.T) {
 	if n = q.DrainEvents(dst); n != 2 || dst[0].X != 4 || dst[1].Kind != kui.EventKeyDown {
 		t.Fatalf("pending event not published in order: %+v", dst[:n])
 	}
+	// Of consecutive resizes only the last size matters.
+	q.PushCoalesce(at(13, events.Resize(400, 300, 1)))
+	q.PushCoalesce(at(14, events.Resize(500, 350, 2)))
+	q.Flush()
+	if n = q.DrainEvents(dst); n != 1 || dst[0].Time != 14 {
+		t.Fatalf("resizes not merged: %+v", dst[:n])
+	}
+	if w, h, scale := dst[0].Resize(); w != 500 || h != 350 || scale != 2 {
+		t.Fatalf("merged resize %v %v %v", w, h, scale)
+	}
 }

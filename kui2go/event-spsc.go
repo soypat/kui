@@ -69,8 +69,8 @@ func (q *EventSPSC) Push(e kui.Event) bool {
 }
 
 // PushCoalesce writes e, merging it into the last written event if that one is not published
-// yet and absorbs it ([kui.Event.Coalesce]): consecutive moves of a pointer and consecutive
-// scrolls, so high frequency input does not fill the queue. It does not publish e: the next
+// yet and absorbs it ([kui.Event.Coalesce]): consecutive moves of a pointer, scrolls and
+// resizes, so high frequency input does not fill the queue. It does not publish e: the next
 // Push, WriteTextEvent, WriteEvents or Flush does. It returns false like Push. Producer only.
 func (q *EventSPSC) PushCoalesce(e kui.Event) bool {
 	if last := q.ev.Last(); last != nil && last.Coalesce(e) {

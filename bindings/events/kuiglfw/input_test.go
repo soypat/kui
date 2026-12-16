@@ -293,7 +293,9 @@ func TestResize(t *testing.T) {
 	in.resize(400, 300, 800, 600) // HiDPI.
 	in.resize(400, 300, 800, 600) // Size and framebuffer callbacks both report a change.
 	in.resize(0, 0, 0, 0)         // Minimized.
+	in.Flush()                    // Consecutive resizes are merged.
 	in.resize(500, 300, 500, 300)
+	in.Flush()
 	if len(r.evs) != 2 {
 		t.Fatalf("%d resizes, want 2", len(r.evs))
 	}

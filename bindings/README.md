@@ -13,7 +13,7 @@ binding.
   - [kuigl](./paint/kuigl/): OpenGL 3.3 core, shaders written to the subset shared with OpenGL ES 3.0 and WebGL 2.
   - [kuiwgpu](./paint/kuiwgpu/): WebGPU with [oliverbestmann/webgpu](https://github.com/oliverbestmann/webgpu), the
     bindings Cogent Core uses: Vulkan, Metal, Direct3D 12 and OpenGL ES through wgpu-native, or the browser's WebGPU.
-    Pairs with kuiglfw: see [its example](./paint/kuiwgpu/examples/window/).
+    `Surface` presents to a window, following its size. Pairs with kuiglfw: see [its example](./paint/kuiwgpu/examples/window/).
 
   Both GPU painters batch draw lists with [kuibatch](../kui2go/kuibatch/) and paint the same pixels.
 - [layout](./layout/): `kui.LayoutEngine`s.

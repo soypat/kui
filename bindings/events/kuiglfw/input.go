@@ -31,12 +31,15 @@ type Config struct {
 // Input translates the input of a GLFW window to kui events. Positions and sizes are in
 // logical pixels, GLFW's screen coordinates; [Input.Scale] converts them to framebuffer pixels.
 //
-// Pointer moves and scrolls are coalesced: consecutive ones are merged and written when
+// Pointer moves, scrolls and resizes are coalesced: consecutive ones are merged and written when
 // another event arrives or on [Input.Flush], which should be called after polling GLFW.
 // Events that do not fit the writer are dropped and counted by [Input.Dropped].
 type Input struct {
 	win        *glfw.Window
 	w          kui.EventWriter
+	nanotime   func() int64
+	frame      int64            // Least time between returns of Wait, in nanoseconds.
+	woke       int64            // When Wait last returned.
 	events     kui.EventBuilder // Stamps events and tracks modifiers.
 	scrollStep float32
 	x, y       float32 // Last pointer position.
@@ -64,7 +67,7 @@ func (in *Input) Configure(win *glfw.Window, cfg Config) error {
 	if err := in.configure(cfg); err != nil {
 		return err
 	}
-	in.win = win
+	in.win, in.frame = win, refreshPeriod()
 	shapes := [numCursors]glfw.StandardCursor{
 		kui.CursorDefault: glfw.ArrowCursor,
 		kui.CursorPointer: glfw.HandCursor,
@@ -100,7 +103,23 @@ func (in *Input) Configure(win *glfw.Window, cfg Config) error {
 	width, height := win.GetSize()
 	fw, fh := win.GetFramebufferSize()
 	in.resize(width, height, fw, fh)
+	in.Flush()
 	return nil
+}
+
+// refreshPeriod returns the refresh period of the fastest monitor in nanoseconds, that of 60 Hz
+// if unknown. The window may be on any: GLFW does not tell which.
+func refreshPeriod() int64 {
+	hz := 0
+	for _, m := range glfw.GetMonitors() {
+		if mode := m.GetVideoMode(); mode != nil {
+			hz = max(hz, mode.RefreshRate)
+		}
+	}
+	if hz <= 0 {
+		hz = 60
+	}
+	return int64(time.Second) / int64(hz)
 }
 
 // configure sets the state that does not involve a window.
@@ -115,12 +134,32 @@ func (in *Input) configure(cfg Config) error {
 	if cfg.ScrollStep <= 0 {
 		cfg.ScrollStep = 20
 	}
-	*in = Input{w: cfg.Events, scrollStep: cfg.ScrollStep, scale: 1, cursors: in.cursors}
+	*in = Input{w: cfg.Events, nanotime: cfg.Nanotime, scrollStep: cfg.ScrollStep, scale: 1, cursors: in.cursors}
 	in.events.Configure(kui.EventBuilderConfig{Nanotime: cfg.Nanotime})
 	return nil
 }
 
-// Flush writes the pending coalesced pointer move or scroll, if any. Call it after
+// Wait sleeps until GLFW has events or, if ok, until the clock of events reaches deadline, i.e.
+// the one a UI's next timer is due at. Call [Input.Flush] after it.
+//
+// It returns at most once per refresh of the fastest monitor connected at Configure: events
+// coming sooner after the last return are gathered until then, so a loop painting once per Wait
+// does not paint frames nobody sees, i.e. one per event while the window is resized. Events
+// after a pause are not held back. [Config.Nanotime] must advance while Wait sleeps.
+func (in *Input) Wait(deadline int64, ok bool) {
+	if ok {
+		glfw.WaitEventsTimeout(max(float64(deadline-in.nanotime())/1e9, 0))
+	} else {
+		glfw.WaitEvents()
+	}
+	now := in.nanotime()
+	for ; now < in.woke+in.frame; now = in.nanotime() {
+		glfw.WaitEventsTimeout(float64(in.woke+in.frame-now) / 1e9)
+	}
+	in.woke = now
+}
+
+// Flush writes the pending coalesced pointer move, scroll or resize, if any. Call it after
 // glfw.PollEvents and glfw.WaitEvents so the last move of a poll is not held back.
 func (in *Input) Flush() {
 	if in.hasPending {
@@ -227,7 +266,7 @@ func (in *Input) resize(width, height, fbWidth, fbHeight int) {
 		return
 	}
 	in.width, in.height, in.scale = width, height, scale
-	in.push(in.events.Resize(float32(width), float32(height), scale))
+	in.coalesce(in.events.Resize(float32(width), float32(height), scale))
 }
 
 func (in *Input) focus(focused bool) {
