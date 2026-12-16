@@ -86,7 +86,13 @@ func (in *Input) Configure(win *glfw.Window, cfg Config) error {
 	win.SetMouseButtonCallback(func(_ *glfw.Window, b glfw.MouseButton, action glfw.Action, mods glfw.ModifierKey) {
 		in.mouseButton(b, action, mods)
 	})
-	win.SetScrollCallback(func(_ *glfw.Window, dx, dy float64) { in.scroll(dx, dy) })
+	win.SetScrollCallback(func(w *glfw.Window, dx, dy float64) {
+		// Shift turns the wheel sideways, as in browsers. Key events may not tell modifiers pressed alone.
+		if dx == 0 && (w.GetKey(glfw.KeyLeftShift) == glfw.Press || w.GetKey(glfw.KeyRightShift) == glfw.Press) {
+			dx, dy = dy, 0
+		}
+		in.scroll(dx, dy)
+	})
 	win.SetKeyCallback(func(_ *glfw.Window, key glfw.Key, _ int, action glfw.Action, mods glfw.ModifierKey) {
 		in.key(key, action, mods)
 	})

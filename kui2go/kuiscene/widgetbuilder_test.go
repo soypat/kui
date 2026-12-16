@@ -1,6 +1,7 @@
 package kuiscene
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,7 +129,7 @@ func TestWidgetScroll(t *testing.T) {
 	u := newWidgetUI(t)
 	k, n := u.k, u.scroll
 	box := k.Bounds(n)
-	thumb, scale, ok := u.w.scrollThumb(n)
+	thumb, scale, ok := u.w.scrollThumb(n, false)
 	if !ok || thumb.H >= box.H || thumb.Y != box.Y {
 		t.Fatalf("thumb %+v of %+v", thumb, box)
 	}
@@ -138,7 +139,7 @@ func TestWidgetScroll(t *testing.T) {
 	}
 	// Dragging the thumb scrolls proportionally.
 	k.Layout()
-	thumb, _, _ = u.w.scrollThumb(n)
+	thumb, _, _ = u.w.scrollThumb(n, false)
 	tx, ty := thumb.X+thumb.W/2, thumb.Y+thumb.H/2
 	u.step(t, 2*ms,
 		at(2*ms, events.PointerDown(tx, ty, kui.ButtonPrimary)),
@@ -158,6 +159,194 @@ func TestWidgetScroll(t *testing.T) {
 		at(7*ms, from(1, events.PointerUp(x, y+15, kui.ButtonPrimary))))
 	if got := k.Style(n).Scroll.Y; got != before+15 {
 		t.Fatalf("pan: scroll %v, want %v", got, before+15)
+	}
+}
+
+// TestScrollIdle checks that a press moving a little activates a button in a scroll container with
+// nothing to scroll, and pans it otherwise.
+func TestScrollIdle(t *testing.T) {
+	u := newWidgetUI(t)
+	btn := u.w.Button(u.scroll, "go")
+	press := func(now int64) bool {
+		u.k.Layout()
+		x, y := center(u.k.Bounds(btn))
+		_, ok := hasEvent(u.step(t, now,
+			at(now, events.PointerDown(x, y, kui.ButtonPrimary)),
+			at(now, events.PointerMove(x, y+5, 0)),
+			at(now, events.PointerUp(x, y+5, kui.ButtonPrimary))), btn, EventActivate)
+		return ok
+	}
+	u.k.ScrollBy(u.scroll, 0, 1000)
+	if press(1*ms) || u.k.Style(u.scroll).Scroll.Y == 0 {
+		t.Error("a drag from a button did not pan its container")
+	}
+	for _, h := range u.items {
+		u.k.RemoveNode(h)
+	}
+	if !press(1000 * ms) {
+		t.Error("a press moving a little did not activate the button")
+	}
+}
+
+// TestScrollView scrolls a view too small for its content: text flexes first, dialogs stay put.
+func TestScrollView(t *testing.T) {
+	u := newWidgetUI(t)
+	k, w, root := u.k, u.w, u.k.Root()
+	st := k.Style(root)
+	st.Padding = kui.InsetsAll(w.Theme().ScrollBarSize)
+	k.SetStyle(root, &st)
+	st = k.Style(u.scroll)
+	st.Height = kui.Grow(30, 0)
+	k.SetStyle(u.scroll, &st)
+	text := w.Label(root, "some text long enough to take several lines in a narrow window")
+	wide := w.Button(root, "wide")
+	k.SetStyle(wide, &kui.LayoutStyle{Width: kui.Fixed(300), Height: kui.Fixed(40)})
+	dialog := w.b().Box(root, &kui.LayoutStyle{
+		Width: kui.Fixed(50), Height: kui.Fixed(50),
+		Floating: kui.Floating{AttachTo: kui.AttachRoot, Element: kui.AttachCenterCenter, Parent: kui.AttachCenterCenter},
+	}, &Visual{})
+	nodes := []kui.Handle{dialog, w.Label(dialog, "a"), u.lbl, u.btn, u.chk, u.entry, u.slider, u.scroll, u.items[3], text, wide}
+	now := int64(0)
+	step := func(evs ...kui.Event) []NodeEvent {
+		t.Helper()
+		now += 1e9
+		for i := range evs {
+			evs[i].Time = now
+		}
+		return u.step(t, now, evs...)
+	}
+	resize := func(width, height float32) { step(kui.Event{Kind: kui.EventResize, X: width, Y: height}) }
+	drag := func(x, y, dx, dy float32) []NodeEvent {
+		return step(events.PointerDown(x, y, kui.ButtonPrimary), events.PointerMove(x+dx, y+dy, 0), events.PointerUp(x+dx, y+dy, kui.ButtonPrimary))
+	}
+	scrolled := func(what string, x, y float32) {
+		t.Helper()
+		if got := k.Style(root).Scroll; got != (kui.Point{X: -x, Y: -y}) {
+			t.Errorf("%s: view scrolled by %+v, want %v, %v", what, got, -x, -y)
+		}
+	}
+	boxes := func() (b []kui.Rect) {
+		k.Layout()
+		for _, h := range nodes {
+			b = append(b, k.Bounds(h))
+		}
+		return b
+	}
+	const small, narrow = 200, 330 // Narrower than the wide button, and not.
+	resize(small, 100)
+	cropped := boxes()
+	resize(600, 600)
+	fitting, textH := boxes(), k.Bounds(text).H
+
+	w.ScrollView(true)
+	if got := boxes(); !slices.Equal(got, fitting) {
+		t.Errorf("a view that fits changed: %v, want %v", got, fitting)
+	}
+	x, y := center(k.Bounds(wide))
+	if _, ok := hasEvent(drag(x, y, 10, 0), wide, EventActivate); !ok {
+		t.Error("press moving a little did not activate a button with nothing to scroll")
+	}
+	resize(narrow, 600)
+	if got := k.ContentSize(root); got != (kui.Size{W: narrow, H: 600}) || k.Bounds(text).H <= textH {
+		t.Errorf("text %v did not flex before the view scrolled: content %v", k.Bounds(text), got)
+	}
+
+	resize(small, 100)
+	if got := boxes(); !slices.Equal(got, cropped) {
+		t.Errorf("view not scrolled yet: %v, want it as cropped %v", got, cropped)
+	}
+	view, content := k.Bounds(root), k.ContentSize(root)
+	if view != (kui.Rect{W: small, H: 100}) || content.W != 312 || content.H <= 200 {
+		t.Fatalf("root %+v with content %+v", view, content)
+	}
+	step(events.Scroll(20, 10, 5, 7))
+	w.ShowPopup(u.popup, true)
+	k.Layout()
+	if b, p := k.Bounds(u.btn), k.Bounds(u.popup); p.X != b.X || p.Y != b.Y+b.H+4 {
+		t.Errorf("popup at %v left its button at %v", p, b)
+	}
+	w.ShowPopup(u.popup, false)
+	for i, got := range boxes() {
+		want := cropped[i]
+		if i >= 2 { // Not the dialog nor its label.
+			want.X, want.Y = want.X-5, want.Y-7
+		}
+		if got != want {
+			t.Errorf("node %d at %v, want %v", i, got, want)
+		}
+	}
+	i, _ := k.resolve(text)
+	if line, b := k.mem.tree.NodeLines(int(i))[0].Rect, k.Bounds(text); line.X != b.X || line.Y != b.Y {
+		t.Errorf("text at %v left its node at %v", line, b)
+	}
+	step(events.Scroll(20, 10, -1000, 1000))
+	scrolled("clamped", 0, content.H-100)
+	b := k.Bounds(u.scroll)
+	k.ScrollBy(u.scroll, 0, 1000)
+	k.ScrollBy(root, 0, b.Y-30)
+	k.Layout()
+	before := -k.Style(root).Scroll.Y
+	b = k.Bounds(u.scroll)
+	step(events.Scroll(b.X+5, b.Y+5, 0, 3))
+	scrolled("rest of a scroll container", 0, before+3)
+
+	// Bars drag, also over a button, which takes drags elsewhere to pan the view.
+	b = k.Bounds(wide)
+	k.ScrollBy(root, 0, b.Y-20)
+	k.Layout()
+	thumb, scale, ok := w.scrollThumb(root, false)
+	b = k.Bounds(wide)
+	if x, y = center(thumb.Intersect(b)); !ok || thumb.Intersect(b).Empty() {
+		t.Fatalf("no thumb %v over button %v", thumb, b)
+	}
+	before = -k.Style(root).Scroll.Y
+	if evs := drag(x, y, 0, -5); len(evs) == 0 || evs[0].Node != root {
+		t.Errorf("thumb drag went elsewhere: %v", evs)
+	}
+	scrolled("vertical bar", 0, before-5*scale)
+	step(events.Scroll(20, 10, 0, -1000))
+	thumb, scale, _ = w.scrollThumb(root, true)
+	x, y = center(thumb)
+	drag(x, y, 5, 0)
+	scrolled("horizontal bar", 5*scale, 0)
+	x, y = center(k.Bounds(u.btn))
+	if _, ok := hasEvent(drag(x, y, 0, -10), u.btn, EventActivate); ok {
+		t.Error("panning the view from a button activated it")
+	}
+	scrolled("pan", 5*scale, 10)
+
+	if allocs := testing.AllocsPerRun(20, func() {
+		k.ScrollBy(root, 0, 1)
+		k.Layout()
+		u.paint.Clear()
+		k.Paint(&u.paint)
+	}); allocs != 0 {
+		t.Error("allocations:", allocs)
+	}
+	resize(600, 600)
+	scrolled("viewport grown", 0, 0)
+	resize(small, 100)
+	k.ScrollBy(root, 20, 20)
+	if w.ScrollView(true); k.Style(root).Scroll != (kui.Point{X: -20, Y: -20}) {
+		t.Error("switching on again scrolled back")
+	}
+	w.ScrollView(false)
+	if got := boxes(); !slices.Equal(got, cropped) {
+		t.Errorf("switched off: %v, want %v", got, cropped)
+	}
+}
+
+// TestScrollViewRounding checks that views fit viewports their layout overshoots by a rounding error.
+func TestScrollViewRounding(t *testing.T) {
+	u := newWidgetUI(t)
+	u.w.ScrollView(true)
+	for size := float32(400); size < 1400; size++ {
+		u.k.SetStyle(u.lbl, &kui.LayoutStyle{Width: kui.Fixed(37.3 + size/21), Height: kui.Fixed(11.1 + size/27)})
+		u.k.SetViewport(kui.Size{W: size / 1.25, H: size / 1.1})
+		u.k.Layout()
+		if x, y := u.k.overflows(u.k.root); x || y {
+			t.Fatalf("view of %+v scrolls in %+v", u.k.ContentSize(u.k.Root()), u.k.Bounds(u.k.Root()))
+		}
 	}
 }
 

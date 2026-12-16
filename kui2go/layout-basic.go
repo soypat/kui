@@ -20,7 +20,9 @@ type LayoutBasicConfig struct {
 // LayoutBasic is a [kui.LayoutEngine] running clay's layout algorithm directly over a
 // [kui.Tree]: passes over its slices instead of clay's element declarations, hash map and render
 // commands. It gives the geometry clay does, but for padding and gaps not being rounded to whole
-// pixels. A floating node attached to a node not laid out is placed relative to the origin.
+// pixels. A floating node attached to a node not laid out is placed relative to the origin. The
+// content of a root that clips shrinks to fit the viewport as if the root did not clip, and only
+// what it cannot shrink is left to scroll: clay leaves such content as large as it wants.
 //
 // Configure it before use. It does not allocate afterwards.
 type LayoutBasic struct {
@@ -243,6 +245,7 @@ func (e *LayoutBasic) fit(t *kui.Tree) {
 			e.measure(t, n)
 		}
 		padX, padY := s.Padding.Left+s.Padding.Right, s.Padding.Top+s.Padding.Bottom
+		clipX, clipY := clipAxes(s, p)
 		var size, min kui.Size
 		kids := e.children(t, p)
 		gaps := float32(max(len(kids)-1, 0)) * s.Gap
@@ -251,15 +254,15 @@ func (e *LayoutBasic) fit(t *kui.Tree) {
 			for _, c := range kids {
 				size.W += *e.size(t, c, true)
 				size.H = max(size.H, *e.size(t, c, false)+padY)
-				if !s.ClipX {
+				if !clipX {
 					min.W += e.minSize(c, true)
 				}
-				if !s.ClipY {
+				if !clipY {
 					min.H = max(min.H, e.minSize(c, false)+padY)
 				}
 			}
 			size.W += gaps
-			if !s.ClipX {
+			if !clipX {
 				min.W += gaps
 			}
 		} else {
@@ -267,15 +270,15 @@ func (e *LayoutBasic) fit(t *kui.Tree) {
 			for _, c := range kids {
 				size.H += *e.size(t, c, false)
 				size.W = max(size.W, *e.size(t, c, true)+padX)
-				if !s.ClipY {
+				if !clipY {
 					min.H += e.minSize(c, false)
 				}
-				if !s.ClipX {
+				if !clipX {
 					min.W = max(min.W, e.minSize(c, true)+padX)
 				}
 			}
 			size.H += gaps
-			if !s.ClipY {
+			if !clipY {
 				min.H += gaps
 			}
 		}
@@ -419,6 +422,12 @@ func (e *LayoutBasic) attachTarget(t *kui.Tree, n int32, viewport kui.Size) (kui
 	return kui.Rect{}, false
 }
 
+// clipAxes reports the axes along which the node at position p of the order, of style s, leaves its
+// content as large as it wants: those it clips, but none for the root, see [LayoutBasic].
+func clipAxes(s *kui.LayoutStyle, p int) (x, y bool) {
+	return s.ClipX && p != 0, s.ClipY && p != 0
+}
+
 // sizeSubtree sizes the children of the nodes of the subtree at position p along an axis,
 // excluding the subtrees of floating nodes in it.
 func (e *LayoutBasic) sizeSubtree(t *kui.Tree, p int, x bool) {
@@ -429,9 +438,10 @@ func (e *LayoutBasic) sizeSubtree(t *kui.Tree, p int, x bool) {
 			q = t.SubtreeEnd(q) - 1
 			continue
 		}
-		size, pad, clip := t.Box[n].H, s.Padding.Top+s.Padding.Bottom, s.ClipY
+		clipX, clip := clipAxes(s, q)
+		size, pad := t.Box[n].H, s.Padding.Top+s.Padding.Bottom
 		if x {
-			size, pad, clip = t.Box[n].W, s.Padding.Left+s.Padding.Right, s.ClipX
+			size, pad, clip = t.Box[n].W, s.Padding.Left+s.Padding.Right, clipX
 		}
 		along := x == (s.Direction == kui.LeftToRight)
 		e.distribute(t, x, size, pad, s.Gap, along, clip, e.children(t, q))
@@ -733,6 +743,14 @@ func (e *LayoutBasic) place(t *kui.Tree, viewport kui.Size) {
 	root := t.Order[0]
 	t.Box[root].X, t.Box[root].Y = 0, 0
 	e.placeSubtree(t, 0)
+	// The root was sized to hold its content. If it clips, the part past the viewport is scrolled.
+	s, b := &t.Style[root], &t.Box[root]
+	if w := max(viewport.W, s.Width.Min); s.ClipX && b.W > w {
+		t.Content[root].W, b.W = max(t.Content[root].W, b.W), w
+	}
+	if h := max(viewport.H, s.Height.Min); s.ClipY && b.H > h {
+		t.Content[root].H, b.H = max(t.Content[root].H, b.H), h
+	}
 	roots := e.roots
 	for i := 1; i < len(roots); i++ { // Stable insertion sort by Z.
 		for j := i; j > 0 && t.Style[t.Order[roots[j]]].Floating.Z < t.Style[t.Order[roots[j-1]]].Floating.Z; j-- {

@@ -46,6 +46,8 @@ const (
 	// size. The node should clip (ClipX or ClipY). Scroll it cannot take, past the end of its
 	// content or along an axis it does not clip, goes on to its nearest scrollable ancestor, up
 	// to a modal or floating node. [Scene.ScrollBy] scrolls the node alone.
+	// Dragging content scrolls it too, while there is content to scroll. On the root it scrolls
+	// the whole view, see [WidgetBuilder.ScrollView].
 	FlagScrollable
 	// FlagModal makes the node capture input while it is visible, i.e. a popup or dialog. Pointer
 	// input outside its subtree is discarded, focus traversal stays inside it, and pressing

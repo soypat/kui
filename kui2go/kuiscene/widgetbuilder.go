@@ -96,7 +96,8 @@ const (
 	stateHovered
 	stateChecked // Check boxes.
 	stateCaret   // Entries: the caret is visible.
-	stateThumb   // Scroll containers: the scroll bar thumb is being dragged.
+	stateThumbX  // Scroll containers: the horizontal scroll bar's thumb is being dragged.
+	stateThumbY  // As stateThumbX, of the vertical scroll bar.
 )
 
 // Timer codes of widgets, see [Scene.SetTimer].

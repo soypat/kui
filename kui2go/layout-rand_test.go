@@ -2,10 +2,12 @@ package kui2go
 
 import (
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/soypat/kui"
@@ -340,6 +342,47 @@ func TestLayoutBasicRandom(t *testing.T) {
 
 // FuzzLayoutBasic feeds the fuzzer's bytes to the tree generator as its randomness, so the
 // fuzzer mutates trees directly. Once the bytes run out every choice is the first one.
+// TestLayoutBasicRootClips checks that a root that clips lays out its content as one that does not,
+// is no larger than the viewport and reports the size of the content left to scroll.
+func TestLayoutBasicRootClips(t *testing.T) {
+	scrolls := 0
+	for seed := range *flagTrees {
+		g := randGen{rand.New(rand.NewPCG(uint64(seed), 1))}
+		tr := randTree(g, 0, randNodes, false)
+		for i := range tr.Style {
+			tr.Style[i].Floating = kui.Floating{} // Those attached to the root follow its box.
+		}
+		tr.Style[0].Width, tr.Style[0].Height = kui.Grow(0, 0), kui.Grow(0, 0)
+		tr.Style[0].ClipX, tr.Style[0].ClipY, tr.Style[0].Scroll = false, false, kui.Point{}
+		clip := cloneOutputs(tr)
+		clip.Style = slices.Clone(tr.Style)
+		clip.Style[0].ClipX, clip.Style[0].ClipY = true, true
+		viewport := kui.Size{W: float32(g.n(400)), H: float32(g.n(400))}
+		e := newLayoutBasic(t, randNodes)
+		if err := errors.Join(e.Layout(tr, viewport), e.Layout(clip, viewport)); err != nil {
+			t.Fatal(err)
+		}
+		const eps = 0.01
+		whole, box, content := tr.Box[0], clip.Box[0], clip.Content[0]
+		if box.W > viewport.W+eps || box.H > viewport.H+eps {
+			t.Fatalf("seed %d: root %+v larger than viewport %+v", seed, box, viewport)
+		}
+		if whole.W > viewport.W+eps && content.W < whole.W-eps || whole.H > viewport.H+eps && content.H < whole.H-eps {
+			t.Fatalf("seed %d: content %+v of a view of %+v in %+v", seed, content, whole, viewport)
+		}
+		if whole.W > viewport.W+eps || whole.H > viewport.H+eps {
+			scrolls++
+		}
+		clip.Box[0], clip.Content[0] = whole, tr.Content[0]
+		if d := diffOutputs(tr, clip); d != "" {
+			t.Fatalf("seed %d, viewport %+v: %s", seed, viewport, d)
+		}
+	}
+	if scrolls == 0 {
+		t.Error("no view was larger than its viewport")
+	}
+}
+
 func FuzzLayoutBasic(f *testing.F) {
 	for seed := range uint64(8) {
 		b := make([]byte, 512)

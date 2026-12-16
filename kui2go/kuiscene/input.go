@@ -114,7 +114,9 @@ type scene Scene
 
 func (s *scene) Press(p kui.Point) (kui.Handle, bool) {
 	k := (*Scene)(s)
-	if i := k.mem.hits.query(p.X, p.Y, sensePress); i >= 0 && k.inModal(i) {
+	if k.onViewBar(p) {
+		return k.handle(k.root), true
+	} else if i := k.mem.hits.query(p.X, p.Y, sensePress); i >= 0 && k.inModal(i) {
 		return k.handle(i), true
 	} else if k.modal >= 0 {
 		return 0, false // Presses outside the modal node dismiss it and reach nothing else.
@@ -122,6 +124,17 @@ func (s *scene) Press(p kui.Point) (kui.Handle, bool) {
 		return k.handle(pan), false // Dragging non interactive content may pan its container.
 	}
 	return 0, false
+}
+
+// onViewBar reports whether p is where the root shows its scroll bars: over its right and bottom
+// padding. Content scrolled under them does not take their presses.
+func (k *Scene) onViewBar(p kui.Point) bool {
+	x, y := k.overflows(k.root)
+	if !x && !y || k.modal >= 0 || k.kinds[k.mem.kind[k.root]].Sense&sensePress == 0 {
+		return false
+	}
+	box, pad := k.mem.box[k.root], k.mem.style[k.root].Padding
+	return box.Contains(p) && (y && p.X >= box.X+box.W-pad.Right || x && p.Y >= box.Y+box.H-pad.Bottom)
 }
 
 func (s *scene) Hover(p kui.Point) kui.Handle {
@@ -133,13 +146,19 @@ func (s *scene) Hover(p kui.Point) kui.Handle {
 }
 
 // DragTarget returns the nearest of n and its ancestors whose kind senses drags or that has
-// [FlagScrollable]. The search stops at the active modal node.
+// [FlagScrollable]. The search stops at the active modal node. Scroll containers with nothing to
+// scroll do not take drags, so presses that move a little remain taps.
 func (s *scene) DragTarget(n kui.Handle) kui.Handle {
 	k := (*Scene)(s)
 	m := k.mem
 	i, _ := k.resolve(n)
 	for ; i >= 0; i = m.links[i].parent {
-		if m.flags[i]&FlagDisabled == 0 && (k.kinds[m.kind[i]].Sense&gesture.SenseDrag != 0 || m.flags[i]&FlagScrollable != 0) {
+		drags := k.kinds[m.kind[i]].Sense&gesture.SenseDrag != 0
+		if m.flags[i]&FlagScrollable != 0 {
+			x, y := k.overflows(i)
+			drags = x || y
+		}
+		if drags && m.flags[i]&FlagDisabled == 0 {
 			return k.handle(i)
 		} else if i == k.modal {
 			break
@@ -380,6 +399,17 @@ func (scene *Scene) scrollRest(i int32, dx, dy float32) (restX, restY float32) {
 // clampScroll clamps a child offset to [-overflow, 0].
 func clampScroll(offset, overflow float32) float32 {
 	return min(max(offset, -max(overflow, 0)), 0)
+}
+
+// overflows reports the axes along which node i, if scrollable, has content to scroll.
+func (scene *Scene) overflows(i int32) (x, y bool) {
+	const eps = 0.05 // Layouts fitting content to its node may leave it larger by about 0.01.
+	m := scene.mem
+	if m.flags[i]&FlagScrollable == 0 {
+		return false, false
+	}
+	style, content, box := &m.style[i], m.tree.Content[i], m.box[i]
+	return style.ClipX && content.W > box.W+eps, style.ClipY && content.H > box.H+eps
 }
 
 // ContentSize returns the size of the content of clipping node h, including its padding,

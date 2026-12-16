@@ -93,7 +93,7 @@ func diffTree(g diffGen, first, n int, aspect bool) *kui.Tree {
 		s.Padding = kui.Insets{Left: p, Right: float32(g.n(2) * 4), Top: float32(g.n(2) * 2), Bottom: p}
 		s.Gap = float32(g.n(3) * 5)
 		s.AlignX, s.AlignY = kui.AlignH(g.n(3)), kui.AlignV(g.n(3))
-		if g.n(4) == 0 {
+		if g.n(4) == 0 && i > first { // Clipping roots differ, see LayoutBasic.
 			s.ClipX, s.ClipY = g.n(2) == 0, true
 			s.Scroll = kui.Point{X: -float32(g.n(3) * 7), Y: -float32(g.n(3) * 9)}
 		}
