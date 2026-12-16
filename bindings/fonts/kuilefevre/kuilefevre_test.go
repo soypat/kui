@@ -11,6 +11,7 @@ import (
 	"github.com/soypat/kui/kui2go"
 	"github.com/soypat/kui/kui2go/kuiscene"
 	"github.com/soypat/lefevre"
+	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/gofont/goregular"
 )
 
@@ -109,6 +110,29 @@ func TestAdvancesOfText(t *testing.T) {
 	}
 	if w, n := new(Face).Advances(nil, 13, text); w != 0 || n != utf8.RuneCountInString(text) {
 		t.Errorf("unconfigured face: advance %d of %d runes", w, n)
+	}
+}
+
+// TestAdvancesReconfigured checks the advances of every ASCII rune against the font, also after the
+// face is configured again with another font and sizes.
+func TestAdvancesReconfigured(t *testing.T) {
+	face := goRegular(t)
+	mono := new(lefevre.Font)
+	if err := mono.LoadBytes(gomono.TTF, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, sizes := range [][]uint16{{13, 24}, {24}} {
+		for _, size := range []uint16{13, 24} {
+			for r := range rune(utf8.RuneSelf) {
+				want := kui.FontAdvance(face.font, face.font.GlyphID(r), size)
+				if got, _ := face.Advances(nil, size, string(r)); got != want {
+					t.Fatalf("sizes %v: %q at %d advances %d, want %d", sizes, r, size, got, want)
+				}
+			}
+		}
+		if err := face.Configure(Config{Font: mono, Sizes: []uint16{24}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

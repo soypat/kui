@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/soypat/kui"
 	"github.com/soypat/lefevre"
@@ -36,6 +37,14 @@ type Face struct {
 	font   Source
 	glyphs []glyph // Sorted by key.
 	masks  []byte
+	ascii  []asciiAdvances // One per size configured.
+}
+
+// asciiAdvances holds the advances of ASCII runes at a size. Layouts measure every letter of their
+// text, and most of the time went to finding these in the font.
+type asciiAdvances struct {
+	size     uint16
+	advances [utf8.RuneSelf]int32
 }
 
 // glyph is one rasterized glyph: a w*h alpha mask at off in Face.masks.
@@ -63,8 +72,13 @@ func (f *Face) Configure(cfg Config) error {
 		}
 	}
 	f.font = src
-	f.glyphs = f.glyphs[:0]
+	f.glyphs, f.ascii = f.glyphs[:0], f.ascii[:0]
 	for _, size := range cfg.Sizes {
+		ascii := asciiAdvances{size: size}
+		for r := range ascii.advances {
+			ascii.advances[r] = int32(kui.FontAdvance(src, src.GlyphID(rune(r)), size))
+		}
+		f.ascii = append(f.ascii, ascii)
 		scale := float32(size) / float32(src.UnitsPerEm())
 		for _, r := range runes {
 			id := src.GlyphID(r)
@@ -116,12 +130,21 @@ func (f *Face) Metrics(size uint16) (ascent, lineHeight int) {
 
 // Advances implements [kui.FontFace]. Advances are defined for any size and rune, rasterized or not.
 func (f *Face) Advances(dst []float32, size uint16, s string) (width, runes int) {
+	var ascii *[utf8.RuneSelf]int32
+	for i := range f.ascii {
+		if f.ascii[i].size == size {
+			ascii = &f.ascii[i].advances
+			break
+		}
+	}
 	for _, r := range s {
 		if dst != nil && runes == len(dst) {
 			break
 		}
 		advance := 0
-		if f.font != nil {
+		if ascii != nil && r < utf8.RuneSelf {
+			advance = int(ascii[r])
+		} else if f.font != nil {
 			advance = kui.FontAdvance(f.font, f.font.GlyphID(r), size)
 		}
 		if dst != nil {
