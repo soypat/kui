@@ -13,19 +13,22 @@ kui has minimal logic, instead needing the user to plug in interfaces that are n
 - [EventBuilder](./events.go): Not an interface per-se, but it is the contact point with devices such as keyboards, touch pads and mice.
 - [DirLister](./dir.go): lists directories one at a time for file browsers, without allocating: entries are read in batches as values, with names packed into a caller arena and trimmed to a caller limit.
 
+Example below all use local kuiscene implementation for style and theme.
+
 ## webgpu example
 GLFW window and events, WebGPU painting, lefevre text shaping:
 ```
 cd bindings
 go run ./paint/kuiwgpu/examples/window
 ```
+![kuiscene on webgpu](./bindings/paint/kuiwgpu/examples/window/image.png)
 
 ## cogent-core example
 ```
 cd bindings/multi/kuicogent/examples/window
 go run .
 ```
-![kui on cogent core](https://private-user-images.githubusercontent.com/26156425/694302119-60ce6ffe-6e9b-4494-9955-372caac2ce68.png?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmF3LmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImtleSI6ImtleTUiLCJleHAiOjE3OTQ1NzMxNjksIm5iZiI6MTc5NDU3Mjg2OSwicGF0aCI6Ii8yNjE1NjQyNS82OTQzMDIxMTktNjBjZTZmZmUtNmU5Yi00NDk0LTk5NTUtMzcyY2FhYzJjZTY4LnBuZz9YLUFtei1BbGdvcml0aG09QVdTNC1ITUFDLVNIQTI1NiZYLUFtei1DcmVkZW50aWFsPUFLSUFWQ09EWUxTQTUzUFFLNFpBJTJGMjAyNjExMTMlMkZ1cy1lYXN0LTElMkZzMyUyRmF3czRfcmVxdWVzdCZYLUFtei1EYXRlPTIwMjYxMTEzVDEyMjc0OVomWC1BbXotRXhwaXJlcz0zMDAmWC1BbXotU2lnbmF0dXJlPTgxYTJiYWIyMzRlYzQyYzJlNjNlMjY0NTMwMDYzY2QzOWM5MWZhMjdkNWExNWZmZWQ4ZDE3YTBhMzkzNzE3NjQmWC1BbXotU2lnbmVkSGVhZGVycz1ob3N0JnJlc3BvbnNlLWNvbnRlbnQtdHlwZT1pbWFnZSUyRnBuZyJ9.s10K5t9A7t-To7i4JU9XAEdmbaf9_b4pB3QvgCZdRzY)
+
 
 
 ## kui2go
