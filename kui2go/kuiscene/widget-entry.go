@@ -45,18 +45,15 @@ func (w *WidgetBuilder) Entry(parent kui.Handle, s string, maxLen int) kui.Handl
 // the entry emits [EventChanged] without getting focus. Text too long to fill it is refused whole,
 // see [ErrTextRefused].
 //
-// Passwords ([kui.TextPurpose.Secret]) are of kind Password. They show [Theme.Mask] in place of each
-// letter, so they are in no draw list, cannot be copied nor cut to the clipboard, move and select
-// as a single word, and refuse any text that does not fit, also when created.
+// Passwords ([kui.TextPurpose.Secret]) show [Theme.Mask] in place of each letter, so they are in no
+// draw list, cannot be copied nor cut to the clipboard, move and select as a single word, and refuse
+// any text that does not fit, also when created.
 func (w *WidgetBuilder) Credential(parent kui.Handle, purpose kui.TextPurpose, s string, maxLen int) kui.Handle {
-	kind := w.kinds.Entry
 	if purpose > kui.PurposeOneTimeCode {
 		w.b().Fail(kui.ErrInvalidConfig)
 		return 0
-	} else if purpose.Secret() {
-		kind = w.kinds.Password
 	}
-	return w.entry(parent, kind, purpose, s, maxLen)
+	return w.entry(parent, w.kinds.Entry, purpose, s, maxLen)
 }
 
 // entry adds an entry of the given kind, whose spec must update and paint it like an entry.
@@ -81,7 +78,7 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, purpose kui.TextPurp
 	}
 	h := b.Node(parent, kind, &style, &vis)
 	if h != 0 {
-		b.Fail(w.scene.SetState(h, uint32(purpose)<<statePurposeShift))
+		w.scene.mem.purpose[h.Index()] = purpose
 		b.Fail(w.scene.ReserveText(h, maxLen))
 		b.Fail(w.SetEntryText(h, s))
 		b.SetFlags(h, FlagFocusable)
@@ -89,21 +86,16 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, purpose kui.TextPurp
 	return h
 }
 
-// isSecret reports whether entry n holds a password. Its kind tells, since programs can change the
-// state of nodes.
-func (w *WidgetBuilder) isSecret(n kui.Handle) bool { return w.scene.Kind(n) == w.kinds.Password }
-
 // purpose returns what the text of entry n is for, [kui.PurposeText] for nodes that are not entries.
 func (w *WidgetBuilder) purpose(n kui.Handle) kui.TextPurpose {
-	kind := w.scene.Kind(n)
-	p := kui.TextPurpose(w.scene.State(n) & statePurposeMask >> statePurposeShift)
-	if kind == w.kinds.Password && !p.Secret() {
-		return kui.PurposePassword
-	} else if kind != w.kinds.Entry && kind != w.kinds.Password {
-		return kui.PurposeText
+	if i, err := w.scene.resolve(n); err == nil {
+		return w.scene.mem.purpose[i]
 	}
-	return p
+	return kui.PurposeText
 }
+
+// isSecret reports whether entry n holds a password.
+func (w *WidgetBuilder) isSecret(n kui.Handle) bool { return w.purpose(n).Secret() }
 
 // SetEntryText sets the text of entry h without emitting events, truncated at a rune boundary
 // to its capacity, see [ErrTextCut], but for passwords, which keep theirs and return

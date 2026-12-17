@@ -1,6 +1,8 @@
 package kuiscene
 
 import (
+	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -391,6 +393,138 @@ func TestSelectFocuses(t *testing.T) {
 	}
 	if lo, hi := u.w.Selection(u.password); lo != 1 || hi != 1 {
 		t.Errorf("selecting in a disabled entry selects [%d,%d) of the password", lo, hi)
+	}
+}
+
+// TestTextAstray checks that text the host writes after selecting in a password goes nowhere else, as
+// when the program hides the password and focuses another entry between the host writing them and the
+// step.
+func TestTextAstray(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		before, between func(u *login)
+		want            string
+	}{
+		{"nothing happens", func(u *login) {}, func(u *login) {}, "hunter2"},
+		{"hidden", func(u *login) { u.k.SetFlags(u.box, FlagHidden); u.k.SetFocus(u.search) }, func(u *login) {}, ""},
+		{"removed", func(u *login) { u.k.RemoveNode(u.password); u.k.SetFocus(u.search) }, func(u *login) {}, ""},
+		{"focus moved", func(u *login) {}, func(u *login) { u.k.SetFocus(u.search) }, ""},
+		{"focus moved and hidden", func(u *login) {}, func(u *login) { u.k.SetFocus(u.search); u.k.SetFlags(u.box, FlagHidden) }, ""},
+	} {
+		u := newLogin(t, widgetFont, 0)
+		u.k.SetFocus(u.password)
+		u.step(t)
+		c.before(u)
+		ev := events.Select(0, 0)
+		ev.Node = u.password
+		u.step(t, ev)
+		c.between(u)
+		u.write(t, 0, "hunter")
+		u.write(t, 0, "2")
+		u.step(t)
+		if got, search := u.k.Text(u.password), u.k.Text(u.search); got != c.want || search != "" {
+			t.Errorf("%s: password %q, search %q", c.name, got, search)
+		}
+		// What the user does after is as ever.
+		u.k.SetFocus(u.search)
+		u.step(t, events.KeyDown(kui.KeyA), events.Rune('a'), events.Rune('b'))
+		if got := u.k.Text(u.search); got != "ab" {
+			t.Errorf("%s: typing after leaves %q", c.name, got)
+		}
+	}
+}
+
+// TestTextUnreadable checks that text that cannot be read, or whose length the host tells wrong, does
+// not empty nor cut a password.
+func TestTextUnreadable(t *testing.T) {
+	const had = "hunter2"
+	for _, node := range []bool{false, true} { // Typed and filled.
+		u := newLogin(t, widgetFont, 0)
+		u.w.SetEntryText(u.password, had)
+		u.k.SetFocus(u.password)
+		u.step(t, withMods(kui.KeyModCtrl, events.KeyDown(kui.KeyA)))
+		var target kui.Handle
+		if node {
+			target = u.password
+		}
+		for _, ev := range []kui.Event{{Len: 4}, {Code: 0xd800}, {Code: math.MaxUint32}} {
+			ev.Kind, ev.Node = kui.EventText, target
+			if err := u.k.Step(u.now, []kui.Event{ev}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := u.k.Text(u.password); got != had {
+				t.Errorf("%+v leaves %q", ev, got)
+			}
+		}
+		for _, cut := range []float32{-1000, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1e30} {
+			u.queue.WriteTextEvent(kui.Event{Kind: kui.EventText, Node: target, DX: cut}, []byte(strings.Repeat("x", loginMax+1)))
+			u.step(t)
+			if got := u.k.Text(u.password); got != had || len(u.k.Errors()) != 1 || u.k.Errors()[0].Need <= loginMax {
+				t.Errorf("cut by %v leaves %d bytes, errors %v", cut, len(got), u.k.Errors())
+			}
+		}
+	}
+}
+
+// TestPurposeState checks that entries are for what they were made for whatever programs do to their
+// state, also after configuring the widgets again, as to change their theme.
+func TestPurposeState(t *testing.T) {
+	u := newLogin(t, widgetFont, 0)
+	entries := []struct {
+		node    kui.Handle
+		purpose kui.TextPurpose
+	}{{u.search, kui.PurposeText}, {u.user, kui.PurposeUsername}, {u.password, kui.PurposePassword}}
+	check := func(when string) {
+		t.Helper()
+		for _, e := range entries {
+			u.k.SetFocus(0) // Configuring the widgets ends editing, not focus.
+			u.k.SetFocus(e.node)
+			u.step(t)
+			if in := u.w.TextInput(); in.Node != e.node || in.Purpose != e.purpose {
+				t.Errorf("%s: %+v, want node %x for %v", when, in, e.node, e.purpose)
+			}
+		}
+		var creds [4]kui.TextInput
+		if n := u.w.Credentials(creds[:]); n != 2 || creds[0].Node != u.user || creds[1].Node != u.password {
+			t.Errorf("%s: credentials %+v", when, creds[:n])
+		}
+	}
+	check("made")
+	for bit := range 33 {
+		state := uint32(1) << bit
+		if bit == 32 {
+			state = math.MaxUint32
+		}
+		for _, e := range entries {
+			u.k.SetState(e.node, state)
+		}
+		check(fmt.Sprintf("with state %x", state))
+	}
+	u.w.SetEntryText(u.password, "hunter2")
+	if err := u.w.Configure(u.k, WidgetConfig{FontMeasurer: widgetFont}); err != nil {
+		t.Fatal(err)
+	}
+	check("configured again")
+	u.k.SetFocus(u.password)
+	u.step(t, withMods(kui.KeyModCtrl, events.KeyDown(kui.KeyA)), withMods(kui.KeyModCtrl, events.KeyDown(kui.KeyC)))
+	got, _ := u.painted(u.password)
+	if reqs, _ := u.k.Requests(); got != "*******" || slices.ContainsFunc(reqs, func(r kui.Request) bool { return r.Kind == kui.RequestClipboardWrite }) {
+		t.Errorf("configured again, paints %q and requests %v", got, reqs)
+	}
+
+	// Labels made where credentials were are none.
+	used := []int{u.user.Index(), u.password.Index()}
+	u.k.RemoveNode(u.box)
+	for len(used) > 0 {
+		n := u.w.Label(u.k.Root(), "plain")
+		if n == 0 {
+			t.Fatal("not made where credentials were:", used, u.w.Err())
+		}
+		used = slices.DeleteFunc(used, func(i int) bool { return i == n.Index() })
+		u.step(t)
+		if got, _ := u.painted(n); got != "plain" || u.w.purpose(n) != kui.PurposeText || u.w.Credentials(make([]kui.TextInput, 1)) != 0 {
+			t.Errorf("node %x made after removing credentials paints %q and is for %v", n, got, u.w.purpose(n))
+		}
 	}
 }
 

@@ -788,6 +788,166 @@ func TestSubmitted(t *testing.T) {
 	expect("password changed", "gopher acceptedX new ", "gopher new")
 }
 
+// TestHostile has the page, its scripts and the program do anything at random, in any order: events of
+// the wrong class, fields edited while their entry is removed, hidden or loses the focus, and text
+// inputs no UI has. Nothing may panic, which ends the program, no password may be cut nor be anywhere
+// but in its entry and field, and once things settle fields have what their entries do.
+func TestHostile(t *testing.T) {
+	const secretRunes = "QЖ😈"
+	secrets := []string{"Q", "QЖ", "😈 Q", "Q\tЖ", "", strings.Repeat("Q", 40), strings.Repeat("Ж", 21), strings.Repeat("Q", 70000)}
+	plain := []string{"a", "ñ", "gopher", "", "two words", "\ta", strings.Repeat("x", 41)}
+	names := []string{"pointerdown", "pointermove", "pointerup", "pointercancel", "pointerleave", "wheel", "keydown", "keyup", "focusin", "focusout",
+		"mousedown", "contextmenu", "input", "change", "compositionstart", "compositionend", "beforeinput", "paste", "submit", "selectionchange"}
+	classes := []string{"Event", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "InputEvent", "FocusEvent", "CompositionEvent", "ClipboardEvent", "SubmitEvent"}
+	filled := 0
+	for seed := range uint64(60) {
+		r := rand.New(rand.NewPCG(seed, 0))
+		p, user, password := newLogin(t)
+		var trace []string
+		log := func(format string, args ...any) { trace = append(trace, fmt.Sprintf(format, args...)) }
+		fatalf := func(format string, args ...any) {
+			t.Helper()
+			t.Fatalf("seed %d: %s\n%s", seed, fmt.Sprintf(format, args...), strings.Join(trace[max(len(trace)-20, 0):], "\n"))
+		}
+		defer func() {
+			if e := recover(); e != nil {
+				fatalf("panic: %v", e)
+			}
+		}()
+		scene, w := &p.ui.scene, &p.ui.w
+		// textFor returns what to write in el, of a password or not.
+		textFor := func(el js.Value) string {
+			if el.Get("className").String() == credentialClass && el.Get("autocomplete").String() == "current-password" {
+				return secrets[r.IntN(len(secrets))]
+			}
+			return plain[r.IntN(len(plain))]
+		}
+		was := ""
+		check := func() {
+			got := scene.Text(password)
+			if got != was && got != "" {
+				filled++
+			}
+			was = strings.Clone(got)
+			if s := scene.Text(user) + scene.Text(p.ui.entry); strings.ContainsAny(s, secretRunes) {
+				fatalf("a password is in another entry, %q", s)
+			}
+			if s := p.host.Get("outerHTML").String(); strings.ContainsAny(s, secretRunes) {
+				fatalf("a password is in the page, %s", s)
+			}
+		}
+		for range 150 {
+			targets := []js.Value{p.host, p.in.field.el, doc.Get("activeElement")}
+			for _, f := range p.in.credentials {
+				targets = append(targets, f.el, f.el)
+			}
+			el := targets[r.IntN(len(targets))]
+			isField := el.Get("tagName").String() == "INPUT"
+			id := el.Get("tagName").String() + " " + el.Get("autocomplete").String()
+			switch op := r.IntN(13); op {
+			case 0: // Fill, telling with events of any class.
+				if !isField {
+					continue
+				}
+				s := textFor(el)
+				log("fill %s with %.60q", id, s)
+				el.Set("value", s)
+				told := []string{"input", "change"}[r.IntN(2)] // With one of these at least.
+				for _, name := range []string{"keydown", "input", "keyup", "change"} {
+					if name == told || r.IntN(2) > 0 {
+						dispatch(el, classes[r.IntN(len(classes))], name)
+					}
+				}
+			case 1:
+				log("focus %s", id)
+				el.Call("focus")
+			case 2:
+				log("blur %s", id)
+				el.Call("blur")
+			case 3:
+				at := doc.Get("activeElement")
+				s := textFor(at)
+				log("type %.60q in %v", s, at.Get("autocomplete"))
+				if len(s) < 100 {
+					doc.Call("execCommand", "insertText", false, s)
+				}
+			case 4:
+				if !isField {
+					continue
+				}
+				s := textFor(el)
+				log("paste %.60q in %s", s, id)
+				data := js.Global().Get("DataTransfer").New()
+				data.Call("setData", "text/plain", s)
+				el.Call("dispatchEvent", js.Global().Get("ClipboardEvent").New("paste", map[string]any{"clipboardData": data, "cancelable": true, "bubbles": true}))
+			case 5:
+				class, name := classes[r.IntN(len(classes))], names[r.IntN(len(names))]
+				log("%s %s at %s", class, name, id)
+				dispatch(el, class, name)
+			case 6:
+				n := []kui.Handle{user, password, p.ui.entry}[r.IntN(3)]
+				f := []kuiscene.Flags{kuiscene.FlagFocusable, kuiscene.FlagFocusable, kuiscene.FlagFocusable | kuiscene.FlagHidden, kuiscene.FlagFocusable | kuiscene.FlagDisabled}[r.IntN(4)]
+				log("flags of %x: %b", n, f)
+				scene.SetFlags(n, f)
+			case 7:
+				n := []kui.Handle{user, password, p.ui.entry, 0}[r.IntN(4)]
+				log("the program focuses %x", n)
+				scene.SetFocus(n)
+			case 8:
+				if r.IntN(4) > 0 {
+					continue
+				}
+				log("the program replaces the password")
+				scene.RemoveNode(password)
+				password = w.Credential(scene.Root(), kui.PurposePassword, "", 40)
+				was = ""
+			case 9:
+				code := []string{"ArrowLeft", "ArrowRight", "Home", "End", "Backspace", "Delete", "Enter", "Tab", "KeyA"}[r.IntN(9)]
+				log("press %s", code)
+				p.press(code, []kui.KeyMods{0, kui.KeyModShift, kui.KeyModCtrl}[r.IntN(3)])
+			case 10:
+				in := kui.TextInput{Node: []kui.Handle{0, user, password, p.ui.entry, math.MaxUint32}[r.IntN(5)], Purpose: kui.TextPurpose(r.IntN(7)),
+					Text: plain[r.IntN(len(plain))], Start: r.IntN(90) - 20, End: r.IntN(90) - 20, Max: r.IntN(60) - 10}
+				if in.Purpose == kui.PurposePassword && in.Node != password {
+					in.Purpose = kui.PurposeNewPassword // Or secrets would be written for it, above.
+				}
+				log("mirror %+v", in)
+				p.in.Mirror(in, []kui.TextInput{in, {}, {Node: in.Node, Purpose: kui.PurposeUsername}}[:r.IntN(4)])
+			case 11:
+				log("submitted")
+				p.in.Submitted("gopher", "")
+			default:
+				log("step")
+				p.step(t)
+				check()
+			}
+		}
+		for range 3 {
+			p.step(t)
+			check()
+		}
+		var told [4]kui.TextInput
+		creds := told[:w.Credentials(told[:])]
+		if n := p.host.Call("querySelectorAll", "form input").Length(); n != len(creds) || len(p.in.credentials) != n {
+			fatalf("%d credentials, %d fields, %d in the page", len(creds), len(p.in.credentials), n)
+		}
+		inputs := p.host.Call("querySelectorAll", "form input")
+		for i, f := range p.in.credentials {
+			if got := f.el.Get("value").String(); !inputs.Index(i).Equal(f.el) || f.node != creds[i].Node || got != creds[i].Text || f.text != got {
+				fatalf("field %d has %q for %x, the UI %q for %x", i, got, f.node, creds[i].Text, creds[i].Node)
+			}
+		}
+		if in := w.TextInput(); (p.in.editing == nil) != (in.Node == 0) || in.Node != 0 && p.in.editing.node != in.Node {
+			fatalf("edits %+v, the UI %+v", p.in.editing, in)
+		}
+		p.in.Close()
+		p.host.Call("remove")
+	}
+	if filled < 60 {
+		t.Error("the password changed only", filled, "times")
+	}
+}
+
 func TestPointers(t *testing.T) {
 	p := newPage(t)
 	expect := func(want ...string) {

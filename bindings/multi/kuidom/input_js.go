@@ -105,12 +105,12 @@ func (in *Input) Configure(el js.Value, cfg InputConfig) error {
 	style.Set("userSelect", "none")
 	style.Set("webkitUserSelect", "none")
 
-	in.listen(el, "pointerdown", in.pointerDown)
-	in.listen(el, "pointermove", in.pointerMove)
-	in.listen(el, "pointerup", func(e js.Value) { in.pointerUp(e, kui.EventPointerUp) })
-	in.listen(el, "pointercancel", func(e js.Value) { in.pointerUp(e, kui.EventPointerCancel) })
-	in.listen(el, "pointerleave", in.pointerLeave)
-	in.listen(el, "wheel", in.wheel)
+	in.listen(el, "pointerdown", only("PointerEvent", in.pointerDown))
+	in.listen(el, "pointermove", only("PointerEvent", in.pointerMove))
+	in.listen(el, "pointerup", only("PointerEvent", func(e js.Value) { in.pointerUp(e, kui.EventPointerUp) }))
+	in.listen(el, "pointercancel", only("PointerEvent", func(e js.Value) { in.pointerUp(e, kui.EventPointerCancel) }))
+	in.listen(el, "pointerleave", only("PointerEvent", in.pointerLeave))
+	in.listen(el, "wheel", only("WheelEvent", in.wheel))
 	in.listen(el, "keydown", in.keyDown)
 	in.listen(el, "keyup", in.keyUp)
 	in.listen(el, "focusin", in.focusIn)
@@ -171,6 +171,17 @@ func (in *Input) listen(el js.Value, name string, f func(e js.Value)) {
 	in.listenTo(el, name, false, f)
 }
 
+// only returns f for the events of a class. Scripts, as those of password managers, may call others the
+// same, which have none of the properties f reads.
+func only(class string, f func(e js.Value)) func(e js.Value) {
+	of := js.Global().Get(class)
+	return func(e js.Value) {
+		if e.InstanceOf(of) {
+			f(e)
+		}
+	}
+}
+
 // listenTo is listen, also for the events of elements inside of el that do not bubble if capture.
 func (in *Input) listenTo(el js.Value, name string, capture bool, f func(e js.Value)) {
 	fn := js.FuncOf(func(_ js.Value, a []js.Value) any {
@@ -219,6 +230,10 @@ func (in *Input) listenFields() {
 		}
 		e.Call("preventDefault")
 		if d := e.Get("clipboardData"); d.Truthy() {
+			if f.purpose != kui.PurposeText { // May be a password: for this entry and no other.
+				start, end := f.selection(f.text)
+				f.writeSelect(in, start, end)
+			}
 			in.paste(d.Call("getData", "text").String(), f.max)
 		}
 	})
@@ -639,12 +654,14 @@ func (in *Input) Mirror(t kui.TextInput, credentials []kui.TextInput) {
 	for _, f := range in.credentials {
 		f.shown = false
 	}
+	at := 0
 	for i := range credentials {
 		c := &credentials[i]
 		if c.Node == 0 || c.Purpose == kui.PurposeText {
 			continue
 		}
-		f := in.credential(c) // That of t too, for their order in the page to be that of the UI.
+		f := in.credential(c, at) // That of t too, for their order in the page to be that of the UI.
+		at = slices.Index(in.credentials, f) + 1
 		if c.Node != t.Node {
 			f.place(in, c)
 			f.mirror(c, false, false)
@@ -656,7 +673,7 @@ func (in *Input) Mirror(t kui.TextInput, credentials []kui.TextInput) {
 	}
 	var f *field
 	if t.Node != 0 && t.Purpose != kui.PurposeText {
-		f = in.credential(&t)
+		f = in.credential(&t, len(in.credentials))
 	} else if t.Node != 0 {
 		f = &in.field
 	}
@@ -684,8 +701,9 @@ func (in *Input) Mirror(t kui.TextInput, credentials []kui.TextInput) {
 	in.dropCredentials()
 }
 
-// credential returns the field of t, a credential, adding it to the page if there is none.
-func (in *Input) credential(t *kui.TextInput) *field {
+// credential returns the field of t, a credential, adding it to the page as the one at index at if
+// there is none: password managers take the username from the field before the password.
+func (in *Input) credential(t *kui.TextInput, at int) *field {
 	for _, f := range in.credentials {
 		if f.node == t.Node && f.purpose == t.Purpose {
 			f.shown = true
@@ -697,7 +715,12 @@ func (in *Input) credential(t *kui.TextInput) *field {
 	}
 	f := &field{node: t.Node, shown: true}
 	f.configure(in, t.Purpose)
-	in.credentials = append(in.credentials, f)
+	next := js.Null()
+	if at < len(in.credentials) {
+		next = in.credentials[at].el
+	}
+	in.form.Call("insertBefore", f.el, next)
+	in.credentials = slices.Insert(in.credentials, at, f)
 	return f
 }
 

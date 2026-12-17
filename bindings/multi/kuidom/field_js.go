@@ -45,10 +45,9 @@ func (f *field) configure(in *Input, p kui.TextPurpose) {
 	f.el.Get("style").Set("cssText", "display:none")
 	if p == kui.PurposeText {
 		in.el.Call("appendChild", f.el)
-		return
+	} else {
+		f.el.Set("className", credentialClass) // See Input.credential, which adds it to the form.
 	}
-	f.el.Set("className", credentialClass)
-	in.form.Call("appendChild", f.el)
 }
 
 func (f *field) focused() bool {
@@ -149,7 +148,7 @@ func (f *field) mirror(t *kui.TextInput, edited, isNew bool) {
 	}
 	if edited && (t.Start != f.start || t.End != f.end) {
 		f.start, f.end = t.Start, t.End
-		f.el.Call("setSelectionRange", units(f.text[:f.start]), units(f.text[:f.end]))
+		f.el.Call("setSelectionRange", units(cut(f.text, f.start)), units(cut(f.text, f.end)))
 	}
 }
 

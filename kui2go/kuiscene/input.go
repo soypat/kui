@@ -8,7 +8,7 @@ import (
 // Step processes input events at time now (monotonic nanoseconds), producing widget events
 // readable with [Scene.Events], host requests readable with [Scene.Requests] and failures
 // readable with [Scene.Errors]. The error returned is the layout's, see [Scene.LayoutErr].
-// text resolves the payload of multi-byte text events and may be nil.
+// text resolves the payload of multi-byte text events, which are ignored if it is nil.
 // The layout is recomputed first if the tree changed, so events are routed to what is on screen
 // after the last Paint, and again afterwards if event handling changed the tree.
 func (scene *Scene) Step(now int64, events []kui.Event, text TextSource) error {
@@ -268,6 +268,9 @@ func (scene *Scene) emitAt(i int32, e NodeEvent) {
 }
 
 func (scene *Scene) route(ev *kui.Event) {
+	if ev.Kind != kui.EventText && ev.Kind != kui.EventPreedit {
+		scene.textFor = 0
+	}
 	switch ev.Kind {
 	case kui.EventPointerDown, kui.EventPointerUp, kui.EventPointerMove, kui.EventPointerCancel,
 		kui.EventPointerLeave:
@@ -286,17 +289,18 @@ func (scene *Scene) route(ev *kui.Event) {
 		default:
 			scene.emitFocused(ev)
 		}
-	case kui.EventText:
-		if ev.IsRouted() {
+	case kui.EventText, kui.EventPreedit:
+		if ev.IsRouted() && ev.Kind == kui.EventText {
 			scene.emitFill(ev)
-		} else {
+		} else if scene.textFor.IsZero() || scene.textFor == scene.focus {
 			scene.emitFocused(ev)
 		}
 	case kui.EventSelect:
+		scene.textFor = ev.Node
 		if !ev.IsRouted() || scene.SetFocus(ev.Node) == nil {
 			scene.emitFocused(ev)
 		}
-	case kui.EventKeyUp, kui.EventPreedit, kui.EventFocus:
+	case kui.EventKeyUp, kui.EventFocus:
 		scene.emitFocused(ev)
 	case kui.EventResize:
 		scene.SetViewport(kui.Size{W: ev.X, H: ev.Y})

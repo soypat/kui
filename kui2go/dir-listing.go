@@ -118,7 +118,7 @@ func (l *DirListing) Configure(cfg DirListingConfig) error {
 	if maxNameBeforeTrim == 0 {
 		maxNameBeforeTrim = min(255, cap(arena))
 	}
-	if half < 1 || cap(arena) < 1 || cap(arena) > math.MaxUint32 || maxNameBeforeTrim < 0 || maxNameBeforeTrim > cap(arena) ||
+	if half < 1 || cap(arena) < 1 || uint64(cap(arena)) > math.MaxUint32 || maxNameBeforeTrim < 0 || maxNameBeforeTrim > cap(arena) ||
 		cfg.MaxEntries <= 0 || cfg.MaxEntries > math.MaxInt32 {
 		return kui.ErrInvalidConfig
 	}

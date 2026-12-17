@@ -119,8 +119,11 @@ type Memory struct {
 	text   []span
 	state  []uint32
 	user   []uint32
-	box    []kui.Rect // Layout output.
-	clip   []kui.Rect // Region where the node is visible.
+	// purpose is what the text of entries is for, see [WidgetBuilder.Credential]. Programs cannot
+	// change it, unlike state: it is what keeps passwords from showing.
+	purpose []kui.TextPurpose
+	box     []kui.Rect // Layout output.
+	clip    []kui.Rect // Region where the node is visible.
 	// tree is the visible tree laid out by the layout engine. Its Style and Box are the node
 	// columns style and box.
 	tree   kui.Tree
@@ -180,6 +183,7 @@ func (m *Memory) Init(cfg MemoryConfig) {
 	m.text = resize(m.text, n)
 	m.state = resize(m.state, n)
 	m.user = resize(m.user, n)
+	m.purpose = resize(m.purpose, n)
 	m.box = resize(m.box, n)
 	m.clip = resize(m.clip, n)
 	m.free = resize(m.free, n)[:0]
@@ -250,6 +254,7 @@ type Scene struct {
 	gest       gesture.Recognizer
 	gestures   [gesture.MaxEvents]gesture.Event // Gestures of the event being routed.
 	focus      kui.Handle
+	textFor    kui.Handle // Node the host selected text in, whose the text it writes next is. Zero if any.
 	needLayout bool
 	needPaint  bool
 	stepping   bool // Inside Step.
@@ -369,6 +374,7 @@ func (scene *Scene) alloc(kind Kind, style *kui.LayoutStyle, vis *Visual) int32 
 	m.text[i] = span{}
 	m.state[i] = 0
 	m.user[i] = 0
+	m.purpose[i] = kui.PurposeText
 	m.box[i] = kui.Rect{}
 	m.clip[i] = kui.Rect{}
 	scene.invalidate()
@@ -660,7 +666,7 @@ func (scene *Scene) editText(i int32, start, end int, s string) error {
 // control characters and, recording [ErrTextCut], what does not fit the text's capacity. If whole,
 // text that does not fit changes nothing and returns [ErrTextRefused] instead. Text is read
 // straight into the arena, so its length has no other limit. It returns the number of bytes
-// inserted.
+// inserted. Text there is no way to read changes nothing.
 func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent, whole bool) (n int, err error) {
 	i, err := scene.resolve(h)
 	if err != nil {
@@ -669,14 +675,20 @@ func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent, 
 	sp := &scene.mem.text[i]
 	if start < 0 || end < start || end > int(sp.len) {
 		return 0, kui.ErrOutOfRange
+	} else if e.Len > 0 && scene.textSrc == nil || e.Len == 0 && !utf8.ValidRune(rune(e.Code)) {
+		return 0, kui.ErrInvalidConfig
 	}
 	t := scene.mem.arena[sp.off : sp.off+sp.cap]
 	tail := len(t) - (int(sp.len) - end) // Where the text after end waits, at the end of t.
-	size := int(e.Len) + int(e.DX)       // With what the host cut.
+	size := int(e.Len)
+	cut := e.DX > 0 // By the host. Not so if it is NaN.
+	if cut {
+		size += int(min(e.DX, 1<<30))
+	}
 	if e.Len == 0 && e.Code >= 0x20 && e.Code != 0x7f {
 		size += max(utf8.RuneLen(rune(e.Code)), 0)
 	}
-	if size > tail-start || e.DX > 0 {
+	if size > tail-start || cut {
 		need := start + size + len(t) - tail
 		if whole {
 			return 0, scene.fail(ErrTextRefused, h, need)

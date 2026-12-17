@@ -249,7 +249,8 @@ const (
 	// EventSelect selects the Len bytes from offset Code of the focused input's text, with the
 	// caret at their end. An [EventText] after it replaces them: how hosts whose platform edits
 	// text itself, such as browsers, deliver its edits. See [TextInput]. If the host sets Node that
-	// input gets the focus first, as when the platform moves between its text fields by itself.
+	// input gets the focus first, as when the platform moves between its text fields by itself. If it
+	// cannot, or loses it before the text, the text is dropped: it may be a password.
 	EventSelect // select
 	numEventKinds
 

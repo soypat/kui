@@ -91,7 +91,7 @@ type WidgetConfig struct {
 
 // WidgetKinds holds the kinds of widgets, i.e. to tell widgets apart in events.
 type WidgetKinds struct {
-	Button, Check, Entry, Password, Slider, Scroll, Popup, Tooltip Kind
+	Button, Check, Entry, Slider, Scroll, Popup, Tooltip Kind
 }
 
 // Node state bits of widgets. Sliders keep their value above them; see widget-slider.go.
@@ -102,10 +102,6 @@ const (
 	stateCaret   // Entries: the caret is visible.
 	stateThumbX  // Scroll containers: the horizontal scroll bar's thumb is being dragged.
 	stateThumbY  // As stateThumbX, of the vertical scroll bar.
-
-	// Entries keep their [kui.TextPurpose] from this bit on.
-	statePurposeShift = 8
-	statePurposeMask  = 7 << statePurposeShift
 )
 
 // Timer codes of widgets, see [Scene.SetTimer].
@@ -149,18 +145,16 @@ func (w *WidgetBuilder) Configure(scene *Scene, cfg WidgetConfig) error {
 	}
 	w.mask = strings.Repeat(string(w.theme.Mask), len(w.widths))
 	press := gesture.SensePress | gesture.SenseHover
-	entry := KindSpec{
-		Sense:  press | gesture.SenseDrag | gesture.SenseDoubleTap,
-		Update: w.updateEntry, Paint: w.paintEntry, PaintOver: w.paintEntryOver, Cursor: kui.CursorText,
-	}
 	specs := [...]struct {
 		kind *Kind
 		spec KindSpec
 	}{
 		{&w.kinds.Button, KindSpec{Sense: press, Update: w.updateButton, Paint: w.paintButton, Cursor: kui.CursorPointer}},
 		{&w.kinds.Check, KindSpec{Sense: press, Update: w.updateCheck, Paint: w.paintCheck, Cursor: kui.CursorPointer}},
-		{&w.kinds.Entry, entry},
-		{&w.kinds.Password, entry},
+		{&w.kinds.Entry, KindSpec{
+			Sense:  press | gesture.SenseDrag | gesture.SenseDoubleTap,
+			Update: w.updateEntry, Paint: w.paintEntry, PaintOver: w.paintEntryOver, Cursor: kui.CursorText,
+		}},
 		{&w.kinds.Slider, KindSpec{Sense: press | gesture.SenseDrag, Update: w.updateSlider, Paint: w.paintSlider, Cursor: kui.CursorPointer}},
 		{&w.kinds.Scroll, KindSpec{Sense: gesture.SensePress | gesture.SenseDrag, Update: w.updateScroll, PaintOver: w.paintScrollBar}},
 		// Popups sense presses so those on their background do not dismiss them.
