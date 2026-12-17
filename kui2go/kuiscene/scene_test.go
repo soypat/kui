@@ -412,8 +412,8 @@ func TestRemoveAndText(t *testing.T) {
 		t.Fatalf("text after compaction: %q", f.k.Text(f.button))
 	}
 	long := string(make([]byte, 300))
-	if err := f.k.SetText(f.other, long); err != kui.ErrShortBuffer || f.k.TextBytesNeeded() < 300 {
-		t.Fatalf("want ErrShortBuffer, got %v need=%d", err, f.k.TextBytesNeeded())
+	if err := f.k.SetText(f.other, long); err != ErrTextBytes {
+		t.Fatalf("want ErrTextBytes, got %v", err)
 	}
 }
 

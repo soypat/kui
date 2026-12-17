@@ -6,7 +6,8 @@ import (
 )
 
 // Step processes input events at time now (monotonic nanoseconds), producing widget events
-// readable with [Scene.Events] and host requests readable with [Scene.Requests].
+// readable with [Scene.Events], host requests readable with [Scene.Requests] and failures
+// readable with [Scene.Errors]. The error returned is the layout's, see [Scene.LayoutErr].
 // text resolves the payload of multi-byte text events and may be nil.
 // The layout is recomputed first if the tree changed, so events are routed to what is on screen
 // after the last Paint, and again afterwards if event handling changed the tree.
@@ -26,7 +27,9 @@ func (scene *Scene) Step(now int64, events []kui.Event, text TextSource) error {
 	if len(m.reqs) == 0 {
 		m.reqText = m.reqText[:0]
 	}
-	scene.stepEnd, scene.reqEnd = 0, 0
+	errs := &scene.errs
+	errs.n = copy(errs.list[:], errs.list[errs.end:errs.n])
+	scene.stepEnd, scene.reqEnd, errs.end = 0, 0, 0
 	scene.ensureLayout()
 	for i := range events {
 		scene.route(&events[i])
@@ -44,6 +47,7 @@ func (scene *Scene) Step(now int64, events []kui.Event, text TextSource) error {
 	scene.ensureLayout()
 	scene.stepEnd = len(m.events)
 	scene.reqEnd = len(m.reqs)
+	errs.end = errs.n
 	scene.stepping = false
 	return scene.layoutErr
 }
@@ -63,7 +67,7 @@ func (k *Scene) NextDeadline() (int64, bool) {
 // SetTimer schedules an [EventTimer] with the given code for node n at time at, replacing n's
 // pending timer with the same code. The first Step at or after at delivers it, and
 // [Scene.NextDeadline] reports it so hosts can sleep until then. It returns
-// [kui.ErrCapacity] if [MemoryConfig.MaxTimers] timers are pending.
+// [ErrMaxTimers] if [MemoryConfig.MaxTimers] timers are pending.
 func (scene *Scene) SetTimer(n kui.Handle, code uint32, at int64) error {
 	if _, err := scene.resolve(n); err != nil {
 		return err
@@ -78,7 +82,7 @@ func (scene *Scene) SetTimer(n kui.Handle, code uint32, at int64) error {
 	if len(m.timers) == cap(m.timers) {
 		scene.pruneTimers()
 		if len(m.timers) == cap(m.timers) {
-			return kui.ErrCapacity
+			return scene.fail(ErrMaxTimers, n, 0)
 		}
 	}
 	m.timers = append(m.timers, timer{node: n, code: code, at: at})
@@ -266,8 +270,11 @@ func (scene *Scene) emitAt(i int32, e NodeEvent) {
 func (scene *Scene) route(ev *kui.Event) {
 	switch ev.Kind {
 	case kui.EventPointerDown, kui.EventPointerUp, kui.EventPointerMove, kui.EventPointerCancel,
-		kui.EventPointerLeave, kui.EventBlur:
+		kui.EventPointerLeave:
 		scene.pointer(ev)
+	case kui.EventBlur:
+		scene.pointer(ev)
+		scene.emitFocused(ev)
 	case kui.EventScroll:
 		scene.scroll(ev)
 	case kui.EventKeyDown:
@@ -279,7 +286,7 @@ func (scene *Scene) route(ev *kui.Event) {
 		default:
 			scene.emitFocused(ev)
 		}
-	case kui.EventKeyUp, kui.EventText, kui.EventPreedit:
+	case kui.EventKeyUp, kui.EventText, kui.EventPreedit, kui.EventSelect, kui.EventFocus:
 		scene.emitFocused(ev)
 	case kui.EventResize:
 		scene.SetViewport(kui.Size{W: ev.X, H: ev.Y})

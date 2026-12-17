@@ -80,9 +80,6 @@ type WidgetConfig struct {
 	// FontMeasurer measures text to place the caret of entries, and should be the layout engine's.
 	// Required by [WidgetBuilder.Entry].
 	FontMeasurer kui.FontMeasurer
-	// InsertBytes is the size of the buffer text typed or pasted into entries is read into.
-	// Longer insertions are dropped. Defaults to 256.
-	InsertBytes int
 }
 
 // WidgetKinds holds the kinds of widgets, i.e. to tell widgets apart in events.
@@ -121,7 +118,6 @@ type WidgetBuilder struct {
 	measurer kui.FontMeasurer
 	kinds    WidgetKinds
 	edit     edit
-	insert   []byte
 	widths   [64]float32 // Scratch of offsetAt, which measures text this many runes at a time.
 }
 
@@ -132,16 +128,9 @@ func (w *WidgetBuilder) Configure(scene *Scene, cfg WidgetConfig) error {
 	if scene == nil || scene.mem == nil {
 		return kui.ErrInvalidConfig
 	}
-	n := cfg.InsertBytes
-	if n <= 0 {
-		n = 256
-	}
-	*w = WidgetBuilder{scene: scene, theme: cfg.Theme, measurer: cfg.FontMeasurer, insert: w.insert[:0]}
+	*w = WidgetBuilder{scene: scene, theme: cfg.Theme, measurer: cfg.FontMeasurer}
 	if w.theme == (Theme{}) {
 		w.theme = DefaultTheme()
-	}
-	if cap(w.insert) < n {
-		w.insert = make([]byte, 0, n)
 	}
 	press := gesture.SensePress | gesture.SenseHover
 	specs := [...]struct {

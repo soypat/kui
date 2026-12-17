@@ -26,22 +26,23 @@ func _() {
 	_ = x[EventLifecycle-15]
 	_ = x[EventWake-16]
 	_ = x[EventFrame-17]
-	_ = x[numEventKinds-18]
+	_ = x[EventSelect-18]
+	_ = x[numEventKinds-19]
 	_ = x[EventExt0-32]
 }
 
 const (
-	_EventKind_name_0 = "nonepointer downpointer uppointer movepointer cancelpointer leavescrollkeydownkeyuptextpreeditresizeinsetsfocusblurlifecyclewakeframenumEventKinds"
+	_EventKind_name_0 = "nonepointer downpointer uppointer movepointer cancelpointer leavescrollkeydownkeyuptextpreeditresizeinsetsfocusblurlifecyclewakeframeselectnumEventKinds"
 	_EventKind_name_1 = "ext0"
 )
 
 var (
-	_EventKind_index_0 = [...]uint8{0, 4, 16, 26, 38, 52, 65, 71, 78, 83, 87, 94, 100, 106, 111, 115, 124, 128, 133, 146}
+	_EventKind_index_0 = [...]uint8{0, 4, 16, 26, 38, 52, 65, 71, 78, 83, 87, 94, 100, 106, 111, 115, 124, 128, 133, 139, 152}
 )
 
 func (i EventKind) String() string {
 	switch {
-	case i <= 18:
+	case i <= 19:
 		return _EventKind_name_0[_EventKind_index_0[i]:_EventKind_index_0[i+1]]
 	case i == 32:
 		return _EventKind_name_1
@@ -459,14 +460,13 @@ func _() {
 	// Re-run the stringer command to generate them again.
 	var x [1]struct{}
 	_ = x[RequestCursor-1]
-	_ = x[RequestTextInput-2]
-	_ = x[RequestClipboardWrite-3]
-	_ = x[RequestClipboardRead-4]
+	_ = x[RequestClipboardWrite-2]
+	_ = x[RequestClipboardRead-3]
 }
 
-const _RequestKind_name = "cursortext-inputclipboard-writeclipboard-read"
+const _RequestKind_name = "cursorclipboard-writeclipboard-read"
 
-var _RequestKind_index = [...]uint8{0, 6, 16, 31, 45}
+var _RequestKind_index = [...]uint8{0, 6, 21, 35}
 
 func (i RequestKind) String() string {
 	idx := int(i) - 1

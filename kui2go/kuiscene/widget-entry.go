@@ -2,7 +2,6 @@ package kuiscene
 
 import (
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/soypat/kui"
 	"github.com/soypat/kui/gesture"
@@ -18,17 +17,25 @@ type edit struct {
 	selecting bool       // The pointer is dragging out a selection.
 }
 
+// clamp keeps the caret and anchor inside s, the entry's text, which the program may have set.
+func (ed *edit) clamp(s string) {
+	ed.caret, ed.anchor = runeFloor(s, ed.caret), runeFloor(s, ed.anchor)
+}
+
 // selection returns the selected byte range.
 func (ed *edit) selection() (lo, hi int) { return min(ed.caret, ed.anchor), max(ed.caret, ed.anchor) }
 
 // Entry adds a single line text input holding at most maxLen bytes of text. The bytes are
-// reserved in the scene's text arena when the entry is created, so editing never fails.
+// reserved in the scene's text arena when the entry is created, so editing never fails: text that
+// does not fit is cut, see [ErrTextCut]. Creating it fails with [ErrRequestText] if maxLen is over
+// [MemoryConfig.RequestTextBytes], since its text could not be copied whole.
 // It emits [EventChanged] when the user changes its text, which [Scene.Text] returns, and
 // [EventActivate] when Enter is pressed.
 //
 // Entries support selection with the pointer and the keyboard, word movement with Ctrl or Alt,
 // and the clipboard through [kui.RequestClipboardWrite] and [kui.RequestClipboardRead].
-// Input method composition ([kui.EventPreedit]) is not displayed.
+// Input method composition ([kui.EventPreedit]) is not displayed. Hosts with text editing of their
+// own read the entry being edited with [WidgetBuilder.TextInput].
 func (w *WidgetBuilder) Entry(parent kui.Handle, s string, maxLen int) kui.Handle {
 	return w.entry(parent, w.kinds.Entry, s, maxLen)
 }
@@ -38,6 +45,9 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int
 	b := w.b()
 	if w.measurer == nil {
 		b.Fail(kui.ErrInvalidConfig)
+		return 0
+	} else if maxLen > cap(w.scene.mem.reqText) {
+		b.Fail(w.scene.fail(ErrRequestText, 0, maxLen))
 		return 0
 	}
 	vis := w.textVisual(w.theme.Text.Color)
@@ -53,18 +63,21 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int
 	h := b.Node(parent, kind, &style, &vis)
 	if h != 0 {
 		b.Fail(w.scene.ReserveText(h, maxLen))
-		b.Fail(w.scene.SetText(h, s[:runeFloor(s, maxLen)]))
+		b.Fail(w.SetEntryText(h, s))
 		b.SetFlags(h, FlagFocusable)
 	}
 	return h
 }
 
 // SetEntryText sets the text of entry h without emitting events, truncated at a rune boundary
-// to its capacity. The caret of an entry being edited moves to the end of the text. Prefer it to
-// [Scene.SetText], which can leave the caret of an entry being edited past the end of its text.
+// to its capacity, see [ErrTextCut]. The caret of an entry being edited moves to the end of the text, while
+// [Scene.SetText] leaves it where it was if the text is long enough.
 func (w *WidgetBuilder) SetEntryText(h kui.Handle, s string) error {
 	k := w.scene
-	s = s[:runeFloor(s, k.TextCap(h))]
+	if c := k.TextCap(h); len(s) > c {
+		k.fail(ErrTextCut, h, len(s))
+		s = s[:runeFloor(s, c)]
+	}
 	if err := k.SetText(h, s); err != nil {
 		return err
 	}
@@ -80,7 +93,25 @@ func (w *WidgetBuilder) Selection(h kui.Handle) (start, end int) {
 	if w.edit.node != h {
 		return 0, 0
 	}
+	w.edit.clamp(w.scene.Text(h))
 	return w.edit.selection()
+}
+
+// TextInput returns the entry being edited, of zero Node if there is none, for hosts to read after
+// each [Scene.Step].
+func (w *WidgetBuilder) TextInput() (in kui.TextInput) {
+	k, n := w.scene, w.edit.node
+	if n == 0 || n != k.Focus() {
+		return in
+	}
+	in = kui.TextInput{Node: n, Text: k.Text(n), Max: k.TextCap(n), Box: k.Bounds(n), Style: k.Visual(n).Text}
+	in.Start, in.End = w.Selection(n)
+	pad := k.Style(n).Padding
+	in.Box.X += pad.Left
+	in.Box.Y += pad.Top
+	in.Box.W -= pad.Left + pad.Right
+	in.Box.H -= pad.Top + pad.Bottom
+	return in
 }
 
 func (w *WidgetBuilder) updateEntry(k *Scene, n kui.Handle, e *NodeEvent) {
@@ -97,8 +128,16 @@ func (w *WidgetBuilder) updateEntry(k *Scene, n kui.Handle, e *NodeEvent) {
 	if ed.node != n {
 		return // The remaining events only matter while editing.
 	}
+	ed.clamp(k.Text(n))
 	switch e.Kind {
-	case EventFocusIn: // The caret is at the end of the text.
+	case EventFocusIn, kui.EventFocus: // The caret stays where it is.
+	case kui.EventBlur: // The window's: the entry is still being edited.
+		k.CancelTimer(n, timerBlink)
+		k.SetState(n, k.State(n)&^stateCaret)
+		return
+	case kui.EventSelect:
+		ed.anchor, ed.caret = int(e.Code), int(e.Code)+int(e.Len)
+		ed.clamp(k.Text(n))
 	case gesture.Press:
 		ed.caret, ed.selecting = w.offsetAt(n, e.X), true
 		if e.KeyMods&kui.KeyModShift == 0 {
@@ -139,7 +178,6 @@ func (w *WidgetBuilder) beginEdit(n kui.Handle) {
 	w.endEdit(w.edit.node)
 	end := len(w.scene.Text(n))
 	w.edit = edit{node: n, caret: end, anchor: end}
-	w.scene.Request(kui.Request{Kind: kui.RequestTextInput, Node: n, Code: 1, Rect: w.scene.Bounds(n)}, "")
 }
 
 // endEdit stops editing entry n, scrolling it back to the start of its text.
@@ -155,7 +193,6 @@ func (w *WidgetBuilder) endEdit(n kui.Handle) {
 		style.Scroll.X = 0
 		k.SetStyle(n, &style)
 	}
-	k.Request(kui.Request{Kind: kui.RequestTextInput, Node: n, Code: 0}, "")
 }
 
 func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
@@ -163,8 +200,9 @@ func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
 	ed := &w.edit
 	s := k.Text(n)
 	extend := e.KeyMods&kui.KeyModShift != 0
-	word := e.KeyMods&(kui.KeyModCtrl|kui.KeyModAlt) != 0       // Ctrl, or Option on macOS.
-	shortcut := e.KeyMods&(kui.KeyModCtrl|kui.KeyModSuper) != 0 // Ctrl, or Command on macOS.
+	word := e.KeyMods&(kui.KeyModCtrl|kui.KeyModAlt) != 0 // Ctrl, or Option on macOS.
+	// Ctrl, or Command on macOS. Not with Alt: on Windows Ctrl and Alt are AltGr, which types.
+	shortcut := e.KeyMods&(kui.KeyModCtrl|kui.KeyModSuper) != 0 && e.KeyMods&kui.KeyModAlt == 0
 	move := func(to int) {
 		ed.caret = to
 		if !extend {
@@ -200,28 +238,26 @@ func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
 	case shortcut && key == kui.KeyA:
 		ed.anchor, ed.caret = 0, len(s)
 	case shortcut && (key == kui.KeyC || key == kui.KeyX) && lo < hi:
-		k.Request(kui.Request{Kind: kui.RequestClipboardWrite, Node: n}, s[lo:hi])
-		if key == kui.KeyX {
+		err := k.Request(kui.Request{Kind: kui.RequestClipboardWrite, Node: n}, s[lo:hi])
+		if key == kui.KeyX && err == nil { // Text that was not copied would be lost.
 			w.replace(n, lo, hi, "")
 		}
 	case shortcut && key == kui.KeyV:
-		k.Request(kui.Request{Kind: kui.RequestClipboardRead, Node: n}, "")
+		k.Request(kui.Request{Kind: kui.RequestClipboardRead, Node: n, Code: uint32(k.TextCap(n))}, "")
 	}
 }
 
-// insertText replaces the selection with the text of event e, dropping control characters and
-// the text that does not fit the insertion buffer.
+// insertText replaces the selection with the text of event e and places the caret after it. See
+// [Scene.insertEventText].
 func (w *WidgetBuilder) insertText(n kui.Handle, e *NodeEvent) {
-	buf := w.insert[:w.scene.EventText(w.insert[:cap(w.insert)], e)]
-	j := 0
-	for _, c := range buf {
-		if c >= 0x20 && c != 0x7f { // UTF-8 continuation bytes are >= 0x80.
-			buf[j] = c
-			j++
-		}
-	}
 	lo, hi := w.edit.selection()
-	w.replace(n, lo, hi, unsafe.String(unsafe.SliceData(buf), j))
+	size, err := w.scene.insertEventText(n, lo, hi, e)
+	if err != nil || size == 0 && lo == hi {
+		return
+	}
+	w.edit.caret = lo + size
+	w.edit.anchor = w.edit.caret
+	w.scene.Emit(NodeEvent{Node: n, Kind: EventChanged})
 }
 
 // replace replaces bytes [lo, hi) of entry n's text with s, truncating s to the entry's
@@ -315,6 +351,7 @@ func (w *WidgetBuilder) paintEntry(k *Scene, n kui.Handle, l *kui.DrawList) {
 	}
 	style := k.Style(n)
 	s := k.Text(n)
+	ed.clamp(s)
 	x0 := box.X + style.Padding.Left - ed.scroll
 	inner := kui.Rect{Y: box.Y + style.Padding.Top, H: box.H - style.Padding.Top - style.Padding.Bottom}
 	if lo, hi := ed.selection(); lo < hi {

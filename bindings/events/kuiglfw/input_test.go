@@ -1,6 +1,7 @@
 package kuiglfw
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/go-gl/glfw/v3.4/glfw"
@@ -355,5 +356,29 @@ func TestSPSC(t *testing.T) {
 	}
 	if in.Dropped() != 0 {
 		t.Fatal("dropped:", in.Dropped())
+	}
+}
+
+// TestPaste checks clipboard contents are cut to what the UI asks for, at a rune, and the event
+// tells how much was.
+func TestPaste(t *testing.T) {
+	for _, c := range []struct {
+		s     string
+		limit uint32
+		want  string
+	}{
+		{"", 0, ""}, {"ab", 0, "ab"}, {"ab", 2, "ab"}, {"abc", 2, "ab"}, {"añb", 2, "a"}, {"añb", 3, "añ"}, {"世", 2, ""},
+		{strings.Repeat("x", 70000), 0, strings.Repeat("x", 65535)}, {strings.Repeat("x", 70000), 1 << 20, strings.Repeat("x", 65535)},
+	} {
+		r := &recorder{max: 4}
+		in := newInput(t, r)
+		in.cursorPos(1, 1)
+		in.paste(c.s, c.limit)
+		got := strings.Join(r.text, "|")
+		if got != c.want || in.Dropped() != 0 || c.want != "" && (len(r.evs) != 2 || r.evs[0].Kind != kui.EventPointerMove || r.evs[1].Kind != kui.EventText) {
+			t.Errorf("%d bytes, at most %d: wrote %d bytes, events %v, want %d bytes", len(c.s), c.limit, len(got), kinds(r.evs), len(c.want))
+		} else if cut := len(c.s) - len(c.want); c.want != "" && int(r.evs[1].DX) != cut {
+			t.Errorf("%d bytes, at most %d: told %v were cut, want %d", len(c.s), c.limit, r.evs[1].DX, cut)
+		}
 	}
 }

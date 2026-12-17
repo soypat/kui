@@ -3,6 +3,8 @@ package kui
 //go:generate stringer -linecomment -type=EventKind,keymod,PointerButton,errGeneric,Key,Wrap,Align,Direction,SizeKind,VAlign,AttachTo,AttachPoint,DrawOp,Cursor,RequestKind -output=stringers.go
 
 import (
+	"math"
+
 	"github.com/soypat/kui/internal"
 )
 
@@ -39,8 +41,8 @@ type Event struct {
 	Time         int64         // Monotonic time of event in nanoseconds, arbitrary epoch.
 	Node         Handle        // Target node. Zero until the router resolves it.
 	X, Y, DX, DY float32       // Geometry in logical pixels, e.g. pointer position (X,Y), scroll amount (DX,DY).
-	Code         uint32        // [Key] for key events, rune for single-rune text. Opaque text offset when Len>0.
-	Len          uint16        // Byte length of multi-rune text/preedit (e.g. paste, IME). Zero otherwise.
+	Code         uint32        // [Key] for key events, rune for single-rune text. Opaque text offset when Len>0. Start of an [EventSelect].
+	Len          uint16        // Byte length of multi-rune text/preedit (e.g. paste, IME) and of an [EventSelect]. Zero otherwise.
 	Kind         EventKind     // Kind provides interpretation for [Event] fields. See list of possible [EventKind] e.g. [EventPointerDown]
 	Source       uint8         // Pointer ID: 0 is the mouse, touch points use 1 and up e.g. User dragging five fingers across screen has 5 distinct Source values 1..5.
 	Button       PointerButton // Button pressed or released on pointer down/up events.
@@ -163,6 +165,14 @@ func (events *EventBuilder) KeyUp(k Key) Event {
 	return events.code(EventKeyUp, uint32(k))
 }
 
+// Select returns an event selecting bytes [start, end) of the focused input's text, see
+// [EventSelect]. At most the first 65535 are selected, what [Event.Len] holds.
+func (events *EventBuilder) Select(start, end int) Event {
+	ev := events.code(EventSelect, uint32(start))
+	ev.Len = uint16(min(max(end-start, 0), math.MaxUint16))
+	return ev
+}
+
 // Rune returns a single rune text event.
 func (events *EventBuilder) Rune(r rune) Event {
 	return events.code(EventText, uint32(r))
@@ -215,6 +225,7 @@ const (
 	EventKeyUp   // keyup
 	// EventText is committed text input. If Len is zero Code is a single rune,
 	// otherwise Code and Len are the offset and length of UTF-8 text in the queue's text buffer.
+	// DX is the number of bytes the host cut from its end, see [RequestClipboardRead].
 	EventText // text
 	// EventPreedit is IME composition text, encoded like KindText. An empty preedit ends composition.
 	EventPreedit // preedit
@@ -233,6 +244,10 @@ const (
 	EventWake // wake
 	// EventFrame is a display refresh tick.
 	EventFrame // frame
+	// EventSelect selects the Len bytes from offset Code of the focused input's text, with the
+	// caret at their end. An [EventText] after it replaces them: how hosts whose platform edits
+	// text itself, such as browsers, deliver its edits. See [TextInput].
+	EventSelect // select
 	numEventKinds
 
 	// EventExt0 is the start of externally/user defined event kinds.

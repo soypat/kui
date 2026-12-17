@@ -6,7 +6,8 @@
 // The scene is push driven so any host loop can own control (desktop, mobile, web or a
 // microcontroller super loop): the host feeds input with [Scene.Step], reacts to the
 // resulting [Scene.Events], and draws [Scene.Paint]'s draw list. Time only enters
-// through events and Step's now argument.
+// through events and Step's now argument. What a Step could not do for lack of room, such as
+// inserting all of a long paste, is listed by [Scene.Errors].
 //
 // Widget behavior is table driven: each node has a [Kind] whose [KindSpec] declares which
 // pointer input it senses, how its state reacts to events and how it is painted.
@@ -15,6 +16,7 @@
 package kuiscene
 
 import (
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/soypat/kui"
@@ -151,7 +153,7 @@ type MemoryConfig struct {
 	// MaxRequests is the maximum number of host requests produced by a single Step. Defaults to 8.
 	MaxRequests int
 	// RequestTextBytes is the size of the buffer holding request text, i.e. text copied to the
-	// clipboard. Defaults to 256.
+	// clipboard. It must hold the longest entry, see [WidgetBuilder.Entry]. Defaults to 256.
 	RequestTextBytes int
 }
 
@@ -255,14 +257,13 @@ type Scene struct {
 	textSrc    TextSource
 	builder    Builder
 	cursor     kui.Cursor
-	dropped    int
+	errs       errorList
 	// stepEnd and reqEnd are the number of events and requests at the end of the last Step.
 	// Those added after them, outside Step (i.e. by SetFocus), are delivered with the next Step.
-	stepEnd     int
-	reqEnd      int
-	modal       int32 // Active modal node, -1 for none.
-	bytesNeeded int
-	layoutErr   error
+	stepEnd   int
+	reqEnd    int
+	modal     int32 // Active modal node, -1 for none.
+	layoutErr error
 }
 
 // Configure prepares the scene. It creates the root node and registers [KindBox].
@@ -621,8 +622,8 @@ func (scene *Scene) SetText(h kui.Handle, s string) error {
 // EditText replaces bytes [start, end) of node h's text with s. Edits are made in place while
 // the text fits its capacity ([Scene.TextCap]); otherwise the text moves to the end of the
 // arena with a capacity of its new length, compacting the arena if it is full. If it still
-// does not fit [kui.ErrShortBuffer] is returned and [Scene.TextBytesNeeded] reports the arena
-// size required, leaving the text unchanged. s may be the text of another node, but not of h.
+// does not fit it returns [ErrTextBytes], leaving the text unchanged, and [Scene.Errors] reports
+// the arena size required. s may be the text of another node, but not of h.
 func (scene *Scene) EditText(h kui.Handle, start, end int, s string) error {
 	i, err := scene.resolve(h)
 	if err != nil {
@@ -655,8 +656,43 @@ func (scene *Scene) editText(i int32, start, end int, s string) error {
 	return nil
 }
 
+// insertEventText replaces bytes [start, end) of node h's text with the text of event e, dropping
+// control characters and, recording [ErrTextCut], what does not fit the text's capacity. Text is
+// read straight into the arena, so its length has no other limit. It returns the number of bytes
+// inserted.
+func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent) (n int, err error) {
+	i, err := scene.resolve(h)
+	if err != nil {
+		return 0, err
+	}
+	sp := &scene.mem.text[i]
+	if start < 0 || end < start || end > int(sp.len) {
+		return 0, kui.ErrOutOfRange
+	}
+	t := scene.mem.arena[sp.off : sp.off+sp.cap]
+	tail := len(t) - (int(sp.len) - end) // Where the text after end waits, at the end of t.
+	size := int(e.Len) + int(e.DX)       // With what the host cut.
+	if e.Len == 0 && e.Code >= 0x20 && e.Code != 0x7f {
+		size += max(utf8.RuneLen(rune(e.Code)), 0)
+	}
+	if size > tail-start || e.DX > 0 {
+		scene.fail(ErrTextCut, h, start+size+len(t)-tail)
+	}
+	copy(t[tail:], t[end:sp.len])
+	for _, c := range t[start : start+scene.EventText(t[start:tail], e)] {
+		if c >= 0x20 && c != 0x7f { // UTF-8 continuation bytes are >= 0x80.
+			t[start+n] = c
+			n++
+		}
+	}
+	sp.len = uint32(start + n + copy(t[start+n:], t[tail:]))
+	scene.invalidate()
+	return n, nil
+}
+
 // ReserveText makes the capacity of node h's text at least n bytes, so that edits within it
-// are made in place and never fail. Capacity is kept when the arena is compacted.
+// are made in place and never fail. Capacity is kept when the arena is compacted. It returns
+// [ErrTextBytes] if the arena has no room.
 func (scene *Scene) ReserveText(h kui.Handle, n int) error {
 	i, err := scene.resolve(h)
 	if err != nil {
@@ -702,8 +738,7 @@ func (scene *Scene) moveText(i int32, c int) error {
 	if c > cap(m.arena)-len(m.arena) {
 		scene.compactArena()
 		if c > cap(m.arena)-len(m.arena) {
-			scene.bytesNeeded = len(m.arena) + c
-			return kui.ErrShortBuffer
+			return scene.fail(ErrTextBytes, scene.handle(i), len(m.arena)+c)
 		}
 	}
 	off := len(m.arena)
@@ -712,10 +747,6 @@ func (scene *Scene) moveText(i int32, c int) error {
 	sp.off, sp.cap = uint32(off), uint32(c)
 	return nil
 }
-
-// TextBytesNeeded returns the arena size that would have been required by the last text edit
-// that returned [kui.ErrShortBuffer].
-func (scene *Scene) TextBytesNeeded() int { return scene.bytesNeeded }
 
 // compactArena moves live text spans to the start of the arena, in place, keeping their capacity.
 func (scene *Scene) compactArena() {
@@ -817,9 +848,6 @@ func (scene *Scene) NeedsPaint() bool { return scene.needPaint || scene.needLayo
 // Repaint makes [Scene.NeedsPaint] report true until the next Paint. Kinds call it when
 // state they keep outside the scene changes how they paint, i.e. a caret moving.
 func (scene *Scene) Repaint() { scene.needPaint = true }
-
-// DroppedEvents returns the number of widget events dropped because the event buffer was full.
-func (scene *Scene) DroppedEvents() int { return scene.dropped }
 
 // LayoutErr returns the error of the last layout, i.e. [kui.ErrCapacity] if the layout engine
 // was configured with too few elements or [kui.ErrShortBuffer] if [MemoryConfig.MaxLines] lines

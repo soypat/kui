@@ -15,8 +15,10 @@ import (
 //   - The gestures of package [gesture] (Press, Tap, DoubleTap, LongPress, Drag*, Hover*...),
 //     routed by hit testing to nodes sensing them, see [KindSpec.Sense].
 //   - [kui.EventScroll], a wheel scroll of DX, DY over nodes sensing [gesture.SenseScroll].
-//   - [kui.EventKeyDown], [kui.EventKeyUp], [kui.EventText] and [kui.EventPreedit], delivered to
-//     the focused node. Read text with [Scene.EventText].
+//   - [kui.EventKeyDown], [kui.EventKeyUp], [kui.EventText], [kui.EventPreedit] and
+//     [kui.EventSelect], delivered to the focused node. Read text with [Scene.EventText].
+//   - [kui.EventBlur] and [kui.EventFocus] of the window, delivered to the focused node, which
+//     stays focused.
 //
 // They map onto Fyne's input interfaces (Tappable, DoubleTappable, SecondaryTappable, Draggable,
 // Scrollable, desktop.Hoverable, Focusable, desktop.Keyable) so a Fyne-like tier can be built on
@@ -79,10 +81,10 @@ func (e *NodeEvent) Gesture() (gesture.Kind, bool) { return gesture.KindOf(e.Kin
 // Emit appends an event to the output of the current Step. Its Reduce is called after those of
 // the events already emitted. Events emitted outside Step are delivered with the next Step.
 // Events without a Time take the time of the Step delivering them.
-// Events are dropped if the event buffer is full; see [Scene.DroppedEvents].
+// Events are dropped if the event buffer is full, see [ErrMaxEvents].
 func (scene *Scene) Emit(e NodeEvent) {
 	if len(scene.mem.events) == cap(scene.mem.events) {
-		scene.dropped++
+		scene.fail(ErrMaxEvents, e.Node, 0)
 		return
 	}
 	if e.Time == 0 && scene.stepping {
@@ -96,14 +98,14 @@ func (scene *Scene) Events() []NodeEvent { return scene.mem.events[:scene.stepEn
 
 // Request queues a request to the host. text, if not empty, is copied to the buffer returned by
 // [Scene.Requests] and located by the request's Text. Requests made outside Step are delivered
-// with the next Step. It returns [kui.ErrBufferFull] if [MemoryConfig.MaxRequests] requests are
-// queued and [kui.ErrShortBuffer] if text does not fit [MemoryConfig.RequestTextBytes].
+// with the next Step. It returns [ErrMaxRequests] if [MemoryConfig.MaxRequests] requests are
+// queued and [ErrRequestText] if text does not fit [MemoryConfig.RequestTextBytes].
 func (scene *Scene) Request(r kui.Request, text string) error {
 	m := scene.mem
 	if len(m.reqs) == cap(m.reqs) {
-		return kui.ErrBufferFull
+		return scene.fail(ErrMaxRequests, r.Node, 0)
 	} else if len(text) > cap(m.reqText)-len(m.reqText) {
-		return kui.ErrShortBuffer
+		return scene.fail(ErrRequestText, r.Node, len(m.reqText)+len(text))
 	}
 	r.Text = kui.Span{Start: uint32(len(m.reqText)), Len: uint32(len(text))}
 	m.reqText = append(m.reqText, text...)

@@ -44,8 +44,8 @@ func TestTimers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.k.SetTimer(f.other, 0, 1e9); err != kui.ErrCapacity {
-		t.Fatalf("want ErrCapacity, got %v", err)
+	if err := f.k.SetTimer(f.other, 0, 1e9); err != ErrMaxTimers {
+		t.Fatalf("want ErrMaxTimers, got %v", err)
 	}
 	f.k.RemoveNode(f.items[0])
 	if err := f.k.SetTimer(f.other, 0, 1e9); err != nil {
@@ -174,14 +174,14 @@ func TestRequests(t *testing.T) {
 	if reqs, _ := f.k.Requests(); len(reqs) != 0 {
 		t.Fatal("request delivered twice")
 	}
-	if err := f.k.Request(kui.Request{Kind: kui.RequestClipboardWrite}, strings.Repeat("x", 300)); err != kui.ErrShortBuffer {
-		t.Fatalf("want ErrShortBuffer, got %v", err)
+	if err := f.k.Request(kui.Request{Kind: kui.RequestClipboardWrite}, strings.Repeat("x", 300)); err != ErrRequestText {
+		t.Fatalf("want ErrRequestText, got %v", err)
 	}
 	for range 8 {
 		f.k.Request(kui.Request{Kind: kui.RequestClipboardRead}, "")
 	}
-	if err := f.k.Request(kui.Request{Kind: kui.RequestClipboardRead}, ""); err != kui.ErrBufferFull {
-		t.Fatalf("want ErrBufferFull, got %v", err)
+	if err := f.k.Request(kui.Request{Kind: kui.RequestClipboardRead}, ""); err != ErrMaxRequests {
+		t.Fatalf("want ErrMaxRequests, got %v", err)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestEditText(t *testing.T) {
 		t.Fatalf("after compaction: %q cap=%d", k.Text(f.other), k.TextCap(f.other))
 	}
 	// A failed edit leaves the text unchanged.
-	if err := k.EditText(f.other, 0, 0, strings.Repeat("x", 300)); err != kui.ErrShortBuffer || k.Text(f.other) != "big hippo potamus" {
+	if err := k.EditText(f.other, 0, 0, strings.Repeat("x", 300)); err != ErrTextBytes || k.Text(f.other) != "big hippo potamus" {
 		t.Fatalf("failed edit: %q %v", k.Text(f.other), err)
 	}
 }

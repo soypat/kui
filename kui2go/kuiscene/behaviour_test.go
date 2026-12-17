@@ -96,7 +96,6 @@ var behaviours = []behaviour{
 	{name: "copy without selection requests nothing", given: ops(focus("entry")), when: ops(key(kui.KeyC, kui.KeyModCtrl)), then: then(noRequest(kui.RequestClipboardWrite))},
 	{name: "cut removes selection and requests clipboard write", given: ops(focus("entry"), key(kui.KeyA, kui.KeyModCtrl)), when: ops(key(kui.KeyX, kui.KeyModCtrl)), then: then(requested(kui.RequestClipboardWrite, "hello"), text("entry", ""))},
 	{name: "paste requests clipboard read", given: ops(focus("entry")), when: ops(key(kui.KeyV, kui.KeyModCtrl)), then: then(requested(kui.RequestClipboardRead, ""))},
-	{name: "focusing entry requests text input", when: ops(click("entry")), then: then(requested(kui.RequestTextInput, ""))},
 	{name: "leaving entry ends editing", given: ops(focus("entry"), key(kui.KeyA, kui.KeyModCtrl)), when: ops(click("lbl")), then: then(focused(""), selection(0, 0), text("entry", "hello"))},
 	{name: "double click selects word", given: ops(focus("entry"), typ(" world")), when: ops(clickAt("entry", 0.1, 0.5), quick(clickAt("entry", 0.1, 0.5))), then: then(selection(0, 5))},
 	{name: "drag selects text", given: ops(focus("entry")), when: ops(dragFrom("entry", 0.15, 0.5, -30, 0)), then: then(selectionNonEmpty())},

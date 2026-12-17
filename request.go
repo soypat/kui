@@ -19,16 +19,26 @@ type RequestKind uint8
 const (
 	// RequestCursor asks the host to change the pointer cursor to Cursor.
 	RequestCursor RequestKind = iota + 1 // cursor
-	// RequestTextInput asks the host to start (Code 1) or stop (Code 0) text input for Node,
-	// i.e. show or hide a soft keyboard. Rect is the area of the input to keep visible, i.e.
-	// where to place an input method's candidate window.
-	RequestTextInput // text-input
 	// RequestClipboardWrite asks the host to copy the request's text to the clipboard.
 	RequestClipboardWrite // clipboard-write
 	// RequestClipboardRead asks the host to paste: deliver the clipboard's contents as an
-	// [EventText] event.
+	// [EventText] event. Code, if not zero, is the most bytes of use: hosts cut the rest, since
+	// text that does not fit the event queue is lost whole, and tell its length in the event's DX.
 	RequestClipboardRead // clipboard-read
 )
+
+// TextInput is the text a UI is editing. Hosts whose platform has input methods, soft keyboards or
+// text fields of its own (phones, browsers) read it after each step, and deliver what those do to
+// the text as [EventSelect] and [EventText] events.
+type TextInput struct {
+	Node Handle // Input being edited. Zero for none: hide soft keyboards.
+	Text string // Memory of the UI, valid until its next step.
+	// Start and End are the selected byte range of Text, equal when nothing is selected.
+	Start, End int
+	Max        int  // Most bytes Text can have.
+	Box        Rect // Where the text is, to be kept visible.
+	Style      TextStyle
+}
 
 // Request is a request from a UI to its host platform, the counterpart of input [Event]s.
 // It contains no pointers: its text, if any, is held in a buffer passed along with it.

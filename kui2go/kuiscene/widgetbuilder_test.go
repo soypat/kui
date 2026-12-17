@@ -25,8 +25,9 @@ func TestWidgetEntry(t *testing.T) {
 	if lo, hi := u.w.Selection(n); lo != 2 || hi != 2 {
 		t.Fatalf("caret %d %d", lo, hi)
 	}
-	if r, _ := k.Requests(); len(r) == 0 || r[len(r)-1].Kind != kui.RequestTextInput || r[len(r)-1].Code != 1 {
-		t.Fatalf("text input request: %+v", r)
+	if in := u.w.TextInput(); in.Node != n || in.Text != "hello" || in.Start != 2 || in.End != 2 || in.Max != 16 ||
+		in.Box != (kui.Rect{X: box.X + pad, Y: box.Y + pad, W: 60 - 2*pad, H: 13}) {
+		t.Fatalf("text input: %+v", in)
 	}
 	evs := u.typeText(t, 2*ms, "y")
 	if _, ok := hasEvent(evs, n, EventChanged); !ok || k.Text(n) != "heyllo" {
@@ -70,7 +71,7 @@ func TestWidgetEntry(t *testing.T) {
 		t.Fatalf("cut: %q", k.Text(n))
 	}
 	u.key(t, 13*ms, kui.KeyV, kui.KeyModCtrl)
-	if r, _ := k.Requests(); len(r) != 1 || r[0].Kind != kui.RequestClipboardRead {
+	if r, _ := k.Requests(); len(r) != 1 || r[0].Kind != kui.RequestClipboardRead || r[0].Code != 16 {
 		t.Fatalf("paste request: %+v", r)
 	}
 	if _, ok := hasEvent(u.key(t, 14*ms, kui.KeyEnter, 0), n, EventActivate); !ok {
@@ -82,8 +83,8 @@ func TestWidgetEntry(t *testing.T) {
 	if k.Focus() != 0 || k.Style(n).Scroll.X != 0 || k.State(n)&stateCaret != 0 {
 		t.Fatal("editing did not end")
 	}
-	if r, _ := k.Requests(); len(r) != 1 || r[0].Kind != kui.RequestTextInput || r[0].Code != 0 {
-		t.Fatalf("stop text input request: %+v", r)
+	if in := u.w.TextInput(); in != (kui.TextInput{}) {
+		t.Fatalf("text input did not stop: %+v", in)
 	}
 }
 
