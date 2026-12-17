@@ -1,0 +1,590 @@
+package kuidom
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"strings"
+	"syscall/js"
+	"testing"
+	"time"
+
+	"github.com/soypat/kui"
+	"github.com/soypat/kui/kui2go"
+	"github.com/soypat/kui/kui2go/kuiscene"
+	"golang.org/x/image/font/gofont/goregular"
+)
+
+var doc = js.Global().Get("document")
+
+// newHost adds an element of 400 by 300 pixels to the page for the duration of a test.
+func newHost(t *testing.T) js.Value {
+	host := doc.Call("createElement", "div")
+	host.Get("style").Set("cssText", "width:400px;height:300px")
+	doc.Get("body").Call("prepend", host)
+	t.Cleanup(func() { host.Call("remove") })
+	return host
+}
+
+func newFonts(t *testing.T) Fonts {
+	fonts := make(Fonts, 1)
+	if err := fonts[0].Configure(FontConfig{Font: goRegular(t), Data: goregular.TTF, Name: "go-regular"}); err != nil {
+		t.Fatal(err)
+	}
+	return fonts
+}
+
+func rectOf(el js.Value) (r kui.Rect) {
+	b := el.Call("getBoundingClientRect")
+	f := func(name string) float32 { return float32(b.Get(name).Float()) }
+	return kui.Rect{X: f("x"), Y: f("y"), W: f("width"), H: f("height")}
+}
+
+func TestFontErrors(t *testing.T) {
+	var f Font
+	fnt := goRegular(t)
+	for _, cfg := range []FontConfig{{}, {Font: fnt, Data: goregular.TTF}, {Font: fnt, Name: "a"}, {Font: fnt, Data: goregular.TTF, Name: "a;b"}} {
+		if f.Configure(cfg) != kui.ErrInvalidConfig {
+			t.Errorf("name %q taken", cfg.Name)
+		}
+	}
+	if err := f.Configure(FontConfig{Font: fnt, Data: []byte("not a font"), Name: "a"}); err == nil {
+		t.Error("the browser took something that is not a font")
+	} else {
+		t.Log(err)
+	}
+}
+
+// TestText checks that text is as wide as measured and its baseline where windows have it.
+func TestText(t *testing.T) {
+	host, fonts := newHost(t), newFonts(t)
+	var p Painter
+	if err := p.Configure(host, PainterConfig{Fonts: fonts}); err != nil {
+		t.Fatal(err)
+	}
+	var l kui.DrawList
+	l.Reset(make([]kui.DrawCmd, 0, 8), make([]byte, 0, 256))
+	corner := rectOf(host)
+	for _, size := range []uint16{9, 11, 12, 13, 15, 18, 40} {
+		for _, spacing := range []uint16{0, 2} {
+			for _, s := range []string{"Motion gate", "AVAVA To fi ffi", "  a  b ", "ñandú", "日本", "a😀b"} {
+				box := kui.Rect{X: 10, Y: 50, W: 300, H: float32(size) + 10}
+				l.Clear()
+				l.Text(1, box, kui.RGB(0, 0, 0), s, 0, size, spacing, 0)
+				p.Paint(&l)
+				el := p.shown[0].el
+				got := rectOf(el)
+				w, line := fonts.Measure(s, &kui.TextStyle{Size: size, LetterSpacing: spacing})
+				if math.Abs(float64(got.W-w)) > 0.1 || got.X != corner.X+10 {
+					t.Errorf("%q at %d is %g wide at %g, want %g at 10", s, size, got.W, got.X-corner.X, w)
+				}
+				mark := doc.Call("createElement", "span")
+				mark.Get("style").Set("cssText", "display:inline-block;width:0;height:0")
+				el.Call("appendChild", mark)
+				m := rectOf(mark)
+				want := math.Round(float64(box.Y+(box.H-line)/2)) + float64(fonts[0].at(size).ascent)
+				if base := float64(m.Y + m.H - corner.Y); math.Abs(base-want) > 0.02 {
+					t.Errorf("%q at %d has its baseline at %g, want %g", s, size, base, want)
+				}
+				p.shown[0].text = "" // Its child is gone in the next paint.
+			}
+		}
+	}
+}
+
+type images struct {
+	pix   []byte
+	asked int
+}
+
+func (m *images) Image(id uint32) (pix []byte, stride, w, h int, ok bool) {
+	m.asked++
+	return m.pix, 4 * 3, 2, 2, id == 1 // Rows are a pixel longer than the image.
+}
+
+func TestPainter(t *testing.T) {
+	host := newHost(t)
+	other := doc.Call("createElement", "p")
+	host.Call("appendChild", other)
+	im := &images{pix: make([]byte, 4*3*2)}
+	for i := range im.pix {
+		im.pix[i] = 255
+	}
+	video, customs := doc.Call("createElement", "video"), 0
+	var p Painter
+	err := p.Configure(host, PainterConfig{Fonts: newFonts(t), Images: im, Custom: func(*kui.DrawCmd) js.Value { customs++; return video }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l kui.DrawList
+	l.Reset(make([]kui.DrawCmd, 0, 64), make([]byte, 0, 1024))
+	red := kui.RGB(255, 0, 0)
+	paint := func(shift float32, tint kui.Color, popup bool) {
+		l.Clear()
+		l.Rect(1, kui.Rect{W: 400, H: 300}, kui.RGB(9, 9, 9), kui.DrawRadii{})
+		l.PushClip(2, kui.Rect{X: 20, Y: 20, W: 100, H: 100})
+		l.Custom(3, kui.Rect{X: 30 + shift, Y: 30, W: 50, H: 40}, 7, 8)
+		l.PushClip(4, kui.Rect{X: 40, Y: 40, W: 10, H: 10})
+		l.Rect(4, kui.Rect{X: 40, Y: 40, W: 5, H: 5}, red, kui.DrawRadii{})
+		l.PopClip(4)
+		l.PopClip(2)
+		if popup {
+			l.Rect(8, kui.Rect{W: 10, H: 10}, red, kui.DrawRadii{})
+		}
+		l.Image(5, kui.Rect{X: 200, Y: 10, W: 20, H: 20}, 1, tint, kui.DrawRadii{})
+		l.Text(6, kui.Rect{X: 200, Y: 100, W: 90, H: 20}, red, fmt.Sprint("popup ", popup), 0, 13, 0, 0)
+		p.Paint(&l)
+	}
+	check := func(what string, styled, elements int) {
+		t.Helper()
+		n := host.Call("querySelectorAll", "*").Get("length").Int() - 2 // But other and video.
+		if p.styled != styled || n != elements || customs != 1 {
+			t.Errorf("%s: styled %d elements of %d, want %d of %d. Custom called %d times", what, p.styled, n, styled, elements, customs)
+		}
+	}
+	corner := rectOf(host)
+	at := func(i int) kui.Rect {
+		r := rectOf(p.shown[i].el)
+		r.X -= corner.X
+		r.Y -= corner.Y
+		return r
+	}
+	pixel := func() string {
+		for i := range p.shown {
+			if m := p.shown[i].image; m != nil {
+				return m.ctx.Call("getImageData", 1, 1, 1, 1).Get("data").Call("join").String()
+			}
+		}
+		return "none"
+	}
+	paint(0, kui.Color{}, false)
+	check("first", 7, 7)
+	if r := at(2); r != (kui.Rect{X: 30, Y: 30, W: 50, H: 40}) || !video.Get("parentNode").Equal(p.shown[2].el) {
+		t.Error("custom command at", r)
+	}
+	if r := at(4); r != (kui.Rect{X: 40, Y: 40, W: 5, H: 5}) {
+		t.Error("rectangle within clips at", r)
+	}
+	el := p.shown[2].el
+	paint(0, kui.Color{}, false)
+	check("again", 0, 7)
+	paint(5, kui.Color{}, false)
+	check("custom command moved", 1, 7)
+	if !p.shown[2].el.Equal(el) || at(2).X != 35 {
+		t.Error("the element of the custom command changed, or is not where it should")
+	}
+	paint(5, kui.Color{}, true)
+	check("popup", 3, 8)
+	if r := at(5); r != (kui.Rect{W: 10, H: 10}) {
+		t.Error("popup at", r)
+	}
+	paint(5, kui.Color{}, false)
+	check("no popup", 2, 7)
+
+	if im.asked != 1 || pixel() != "255,255,255,255" {
+		t.Error("image read", im.asked, "times, has", pixel())
+	}
+	im.pix[4*4+1] = 100 // Green of the last pixel.
+	paint(5, kui.Color{}, false)
+	if im.asked != 1 {
+		t.Error("image read with nothing changed")
+	}
+	p.InvalidateImage(2)
+	p.InvalidateImage(1)
+	paint(5, kui.Color{}, false)
+	if im.asked != 2 || pixel() != "255,100,255,255" {
+		t.Error("image changed, read", im.asked, "times, has", pixel())
+	}
+	paint(5, kui.RGBA(51, 255, 0, 99), false)
+	if pixel() != "51,100,0,255" {
+		t.Error("tinted image has", pixel())
+	}
+
+	if err := p.Configure(host, PainterConfig{}); err != nil || host.Get("children").Get("length").Int() != 1 {
+		t.Error("configured again:", err, host.Get("innerHTML"))
+	}
+}
+
+// page is a UI in the page, with the same UI out of it, which is given the events of a window.
+type page struct {
+	ui, window struct {
+		q     kui2go.EventSPSC
+		eng   kui2go.LayoutBasic
+		scene kuiscene.Scene
+		w     kuiscene.WidgetBuilder
+		entry kui.Handle
+	}
+	in     Input
+	host   js.Value
+	events []kui.Event // Of the last step of ui.
+	clip   string      // Clipboard of window.
+	now    int64
+}
+
+const entryMax = 40
+
+func newPage(t *testing.T) *page {
+	p := &page{host: newHost(t)}
+	check := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(p.ui.q.Reset(make([]kui.Event, 64), make([]byte, 1024)))
+	check(p.window.q.Reset(make([]kui.Event, 64), make([]byte, 1024)))
+	check(p.in.Configure(p.host, InputConfig{Events: &p.ui.q, Nanotime: func() int64 { p.now++; return p.now }}))
+	t.Cleanup(p.in.Close)
+	for _, u := range []*struct {
+		q     kui2go.EventSPSC
+		eng   kui2go.LayoutBasic
+		scene kuiscene.Scene
+		w     kuiscene.WidgetBuilder
+		entry kui.Handle
+	}{&p.ui, &p.window} {
+		check(u.eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 16, FontMeasurer: kui2go.TextMono{}}))
+		check(u.scene.Configure(kuiscene.Config{
+			Memory: kuiscene.NewMemory(kuiscene.MemoryConfig{MaxNodes: 15, TextBytes: 1024, MaxEvents: 64}), Engine: &u.eng, Viewport: kui.Size{W: 400, H: 300},
+			RootStyle: kui.LayoutStyle{Direction: kui.TopToBottom, Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)}}))
+		check(u.w.Configure(&u.scene, kuiscene.WidgetConfig{FontMeasurer: kui2go.TextMono{}}))
+		u.entry = u.w.Entry(u.scene.Root(), "", entryMax)
+		u.w.Button(u.scene.Root(), "button")
+		check(u.w.Err())
+	}
+	p.step(t)
+	return p
+}
+
+// step steps the UI in the page with the events written.
+func (p *page) step(t *testing.T) {
+	p.now++
+	evs := make([]kui.Event, 64)
+	p.events = evs[:p.ui.q.DrainEvents(evs)]
+	if err := p.ui.scene.Step(p.now, p.events, &p.ui.q); err != nil {
+		t.Fatal(err)
+	}
+	p.in.Apply(p.ui.scene.Requests())
+	p.in.Mirror(p.ui.w.TextInput())
+}
+
+// stepWindow steps the other UI with e, or with text if it is not empty.
+func (p *page) stepWindow(t *testing.T, e kui.Event, text string) {
+	u := &p.window
+	p.now++
+	e.Time = p.now
+	if e.Kind != kui.EventText {
+		u.q.Push(e)
+	} else if err := u.q.WriteTextEvent(e, []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	evs := make([]kui.Event, 64)
+	if err := u.scene.Step(p.now, evs[:u.q.DrainEvents(evs)], &u.q); err != nil {
+		t.Fatal(err)
+	}
+	reqs, _ := u.scene.Requests()
+	for i := range reqs {
+		if reqs[i].Kind == kui.RequestClipboardWrite {
+			p.clip = strings.Clone(u.scene.RequestText(&reqs[i]))
+		}
+	}
+}
+
+func (p *page) press(code string, mods kui.KeyMods) (prevented bool) {
+	e := js.Global().Get("KeyboardEvent").New("keydown", map[string]any{"code": code, "key": code, "bubbles": true, "cancelable": true,
+		"ctrlKey": mods&kui.KeyModCtrl != 0, "shiftKey": mods&kui.KeyModShift != 0})
+	return !doc.Get("activeElement").Call("dispatchEvent", e).Bool()
+}
+
+func (p *page) pointer(name string, x, y float32, id int, kind string, button, buttons int) {
+	r := rectOf(p.host)
+	p.host.Call("dispatchEvent", js.Global().Get("PointerEvent").New(name, map[string]any{"clientX": r.X + x, "clientY": r.Y + y,
+		"pointerId": id, "pointerType": kind, "button": button, "buttons": buttons, "bubbles": true, "cancelable": true}))
+}
+
+// TestEditing edits at random through the browser, and in the same way a UI that gets the events
+// of a window. Both must have the same text and selection after each edit, as must the field.
+func TestEditing(t *testing.T) {
+	p := newPage(t)
+	b := p.ui.scene.Bounds(p.ui.entry)
+	p.pointer("pointerdown", b.X+5, b.Y+5, 1, "mouse", 0, 1)
+	p.step(t)
+	p.pointer("pointerup", b.X+5, b.Y+5, 1, "mouse", 0, 0)
+	p.step(t)
+	p.window.scene.SetFocus(p.window.entry)
+	p.stepWindow(t, kui.Event{Kind: kui.EventFocus}, "")
+	if p.in.field.node == 0 || !p.in.field.focused() {
+		t.Fatal("pressing an entry does not give its field the keyboard")
+	}
+	el := p.in.field.el
+	compose := func(name string) {
+		el.Call("dispatchEvent", js.Global().Get("CompositionEvent").New(name, map[string]any{"bubbles": true}))
+	}
+	texts := []string{"a", "a", " ", "ñ", "日本", "😀", "a longer text"}
+	for i := range 4000 {
+		op, s, mods := rand.IntN(12), texts[rand.IntN(len(texts))], kui.KeyMods(0)
+		if rand.IntN(3) == 0 {
+			mods |= kui.KeyModShift
+		}
+		if rand.IntN(5) == 0 {
+			mods |= kui.KeyModCtrl
+		}
+		what := ""
+		switch op {
+		case 0, 1, 2:
+			what = "type " + s
+			doc.Call("execCommand", "insertText", false, s)
+			p.stepWindow(t, kui.Event{Kind: kui.EventText}, s)
+		case 3: // Two guesses of an input method and what the user chose.
+			what = "compose " + s
+			start, end := el.Get("selectionStart").Int(), el.Get("selectionEnd").Int()
+			was := []rune(el.Get("value").String())
+			if len(string(was))+10 > entryMax {
+				continue // Windows tell only the last, so what is cut differs.
+			}
+			_ = end
+			compose("compositionstart")
+			for _, guess := range []string{"x", "xy"} {
+				doc.Call("execCommand", "insertText", false, guess)
+				p.step(t)
+				el.Call("setSelectionRange", start, start+len(guess))
+			}
+			doc.Call("execCommand", "insertText", false, "é")
+			compose("compositionend")
+			p.stepWindow(t, kui.Event{Kind: kui.EventText}, "é")
+		case 4:
+			what = "select all"
+			p.press("KeyA", kui.KeyModCtrl)
+			p.stepWindow(t, kui.Event{Kind: kui.EventKeyDown, Code: uint32(kui.KeyA), KeyMods: kui.KeyModCtrl}, "")
+		case 5:
+			what = "cut"
+			doc.Call("execCommand", "delete") // Cuts but for the clipboard.
+			if lo, hi := p.window.w.Selection(p.window.entry); lo == hi {
+				p.stepWindow(t, kui.Event{Kind: kui.EventKeyDown, Code: uint32(kui.KeyBackspace)}, "")
+			} else {
+				p.stepWindow(t, kui.Event{Kind: kui.EventKeyDown, Code: uint32(kui.KeyX), KeyMods: kui.KeyModCtrl}, "")
+			}
+		case 6: // By a menu or a screen reader.
+			what = "select by the browser"
+			text := p.window.scene.Text(p.window.entry)
+			end := offset(text, rand.IntN(units(text)+1))
+			start := offset(text, rand.IntN(units(text[:end])+1))
+			el.Call("setSelectionRange", units(text[:start]), units(text[:end]))
+			// The browser tells later.
+			doc.Call("dispatchEvent", js.Global().Get("Event").New("selectionchange"))
+			p.stepWindow(t, kui.Event{Kind: kui.EventSelect, Code: uint32(start), Len: uint16(end - start)}, "")
+		default:
+			code := []string{"ArrowLeft", "ArrowRight", "Home", "End", "Backspace", "Delete"}[rand.IntN(6)]
+			what = fmt.Sprint(code, mods)
+			if !p.press(code, mods) {
+				t.Fatal("the browser handles", code)
+			}
+			p.stepWindow(t, kui.Event{Kind: kui.EventKeyDown, Code: uint32(ToKey(code)), KeyMods: mods}, "")
+		}
+		p.step(t)
+		text, want := p.ui.scene.Text(p.ui.entry), p.window.scene.Text(p.window.entry)
+		lo, hi := p.ui.w.Selection(p.ui.entry)
+		wlo, whi := p.window.w.Selection(p.window.entry)
+		if text != want || lo != wlo || hi != whi {
+			t.Fatalf("%d, %s: %q [%d,%d), in a window %q [%d,%d)", i, what, text, lo, hi, want, wlo, whi)
+		}
+		flo, fhi := p.in.field.selection(el.Get("value").String())
+		if el.Get("value").String() != text || flo != lo || fhi != hi {
+			t.Fatalf("%d, %s: %q [%d,%d), the field has %q [%d,%d)", i, what, text, lo, hi, el.Get("value"), flo, fhi)
+		}
+	}
+	if p.in.Dropped() != 0 {
+		t.Error("dropped", p.in.Dropped())
+	}
+
+	// Leaving the entry gives the keyboard to the UI, without it ever being lost.
+	p.pointer("pointerdown", 300, 250, 1, "mouse", 0, 1)
+	p.step(t)
+	p.step(t)
+	for _, e := range p.events {
+		if e.Kind == kui.EventBlur {
+			t.Error("leaving the entry lost the keyboard")
+		}
+	}
+	if p.ui.w.TextInput().Node != 0 || !doc.Get("activeElement").Equal(p.host) {
+		t.Error("the keyboard is not the UI's after leaving the entry")
+	}
+}
+
+func TestPaste(t *testing.T) {
+	p := newPage(t)
+	p.in.field.refocus = true
+	p.ui.scene.SetFocus(p.ui.entry)
+	p.step(t)
+	paste := func(s string) {
+		data := js.Global().Get("DataTransfer").New()
+		data.Call("setData", "text/plain", s)
+		p.in.field.el.Call("dispatchEvent", js.Global().Get("ClipboardEvent").New("paste", map[string]any{"clipboardData": data, "cancelable": true}))
+		p.step(t)
+	}
+	paste(strings.Repeat("日", 2000))
+	if got, want := p.ui.scene.Text(p.ui.entry), strings.Repeat("日", entryMax/3); got != want {
+		t.Errorf("pasting too much: %q", got)
+	}
+	if len(p.events) != 1 || int(p.events[0].DX) != 6000-entryMax/3*3 || len(p.ui.scene.Errors()) != 1 {
+		t.Error("the UI is not told of what was cut:", p.events, p.ui.scene.Errors())
+	}
+	p.press("KeyA", kui.KeyModCtrl)
+	p.step(t)
+	paste("") // I.e. an image.
+	if p.ui.scene.Text(p.ui.entry) == "" {
+		t.Error("pasting nothing deletes the selection")
+	}
+	paste("one\ntwo")
+	if got := p.ui.scene.Text(p.ui.entry); got != "onetwo" {
+		t.Errorf("pasted %q", got)
+	}
+}
+
+func TestPointers(t *testing.T) {
+	p := newPage(t)
+	expect := func(want ...string) {
+		t.Helper()
+		p.step(t)
+		var got []string
+		for _, e := range p.events {
+			if e.Kind != kui.EventFocus && e.Kind != kui.EventBlur {
+				got = append(got, fmt.Sprint(e.Kind, " ", e.Source, " ", e.X, " ", e.Y, " ", e.Button))
+			}
+		}
+		if strings.Join(got, "; ") != strings.Join(want, "; ") {
+			t.Errorf("events %q, want %q", got, want)
+		}
+	}
+	down, up, move, leave, cancel := kui.EventPointerDown.String(), kui.EventPointerUp.String(), kui.EventPointerMove.String(),
+		kui.EventPointerLeave.String(), kui.EventPointerCancel.String()
+	p.pointer("pointerdown", 250, 200, 1, "mouse", 2, 2)
+	expect(down + " 0 250 200 secondary")
+	p.pointer("pointermove", 251, 200, 1, "mouse", 0, 3) // The left one with the right one down.
+	expect(down + " 0 251 200 primary")
+	p.pointer("pointermove", 251, 200, 1, "mouse", 2, 1)
+	expect(up + " 0 251 200 secondary")
+	p.pointer("pointermove", 252, 200, 1, "mouse", -1, 1)
+	expect(move + " 0 252 200 none")
+	p.pointer("pointerup", 252, 200, 1, "mouse", 0, 0)
+	expect(up + " 0 252 200 primary")
+
+	p.pointer("pointerdown", 10, 200, 20, "touch", 0, 1)
+	p.pointer("pointerdown", 20, 200, 0, "touch", 0, 1)
+	p.pointer("pointermove", 11, 200, 20, "touch", -1, 1)
+	expect(down+" 1 10 200 primary", down+" 2 20 200 primary", move+" 1 11 200 none")
+	p.pointer("pointerup", 11, 200, 20, "touch", 0, 0)
+	p.pointer("pointerleave", 11, 200, 20, "touch", 0, 0)
+	p.pointer("pointerdown", 30, 200, 21, "touch", 0, 1)
+	p.pointer("pointercancel", 20, 200, 0, "touch", 0, 0)
+	p.pointer("pointerleave", 20, 200, 0, "touch", 0, 0)
+	expect(up+" 1 11 200 primary", leave+" 1 0 0 none", down+" 1 30 200 primary", cancel+" 2 20 200 primary", leave+" 2 0 0 none")
+	for i := range 9 { // More fingers than sources.
+		p.pointer("pointerdown", 10, 200, 100+i, "touch", 0, 1)
+	}
+	p.pointer("pointermove", 10, 200, 108, "touch", -1, 1)
+	p.step(t)
+	if len(p.events) != 6 {
+		t.Error("events of 10 fingers:", len(p.events))
+	}
+}
+
+// TestTouchKeyboard checks that an entry touched gets the focus when the finger is lifted.
+func TestTouchKeyboard(t *testing.T) {
+	p := newPage(t)
+	b := p.ui.scene.Bounds(p.ui.entry)
+	p.pointer("pointerdown", b.X+5, b.Y+5, 20, "touch", 0, 1)
+	p.step(t)
+	if p.in.field.focused() {
+		t.Error("phones show no keyboard for a focus given with the finger down")
+	}
+	p.pointer("pointerup", b.X+5, b.Y+5, 20, "touch", 0, 0)
+	p.step(t)
+	if p.in.field.node == 0 || !p.in.field.focused() {
+		t.Error("the field has no focus")
+	}
+}
+
+func TestKeyboardFocus(t *testing.T) {
+	outside := doc.Call("createElement", "input")
+	doc.Get("body").Call("appendChild", outside)
+	defer outside.Call("remove")
+	outside.Call("focus")
+	p := newPage(t)
+	p.ui.scene.SetFocus(p.ui.entry)
+	p.step(t)
+	if !doc.Get("activeElement").Equal(outside) {
+		t.Error("the UI took the keyboard from the rest of the page")
+	}
+	p.host.Call("focus") // As the Tab key does.
+	p.step(t)
+	if !p.in.field.focused() || len(p.events) != 1 || p.events[0].Kind != kui.EventFocus {
+		t.Error("the field does not get the focus of the UI:", p.events)
+	}
+	outside.Call("focus")
+	p.step(t)
+	if !doc.Get("activeElement").Equal(outside) || len(p.events) != 1 || p.events[0].Kind != kui.EventBlur {
+		t.Error("the UI is not told that the keyboard left:", p.events)
+	}
+}
+
+func TestWait(t *testing.T) {
+	p := newPage(t)
+	now := time.Now()
+	p.in.nanotime = func() int64 { return int64(time.Since(now)) }
+	for range 3 { // Those of Configure, and of the browser.
+		p.in.Wait(p.in.nanotime()+int64(20*time.Millisecond), true)
+	}
+	p.step(t)
+	start := p.in.nanotime()
+	p.in.Wait(start+int64(50*time.Millisecond), true)
+	if d := time.Duration(p.in.nanotime() - start); d < 45*time.Millisecond || d > 500*time.Millisecond {
+		t.Error("waited", d, "want 50ms")
+	}
+
+	p.host.Get("style").Set("width", "300px")
+	p.in.Wait(0, false)
+	p.step(t)
+	if len(p.events) != 1 || p.events[0].Kind != kui.EventResize || p.events[0].X != 300 || p.events[0].Y != 300 {
+		t.Error("the element got narrower:", p.events)
+	}
+	if w, h := p.in.FramebufferSize(); float32(w) != 300*p.in.Scale() || float32(h) != 300*p.in.Scale() {
+		t.Error("framebuffer is", w, "by", h)
+	}
+
+	p.in.Wait(p.in.nanotime()+int64(50*time.Millisecond), true)
+	if !p.in.Frame() || p.in.Frame() {
+		t.Error("a frame can be painted once")
+	}
+	p.in.Wait(0, false) // For the next one.
+	if !p.in.Frame() {
+		t.Error("the next frame is not painted")
+	}
+
+	go func() { time.Sleep(10 * time.Millisecond); p.in.Wake() }()
+	p.in.Wait(0, false)
+}
+
+func TestClose(t *testing.T) {
+	p := newPage(t)
+	for range 2 {
+		if err := p.in.Configure(p.host, InputConfig{Events: &p.ui.q}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.step(t)
+	p.pointer("pointermove", 5, 5, 1, "mouse", -1, 0)
+	p.step(t)
+	if len(p.events) != 1 || p.host.Get("children").Get("length").Int() != 1 {
+		t.Error("configured thrice, an event is", len(p.events), "and fields", p.host.Get("children").Get("length"))
+	}
+	p.in.Close()
+	p.pointer("pointermove", 6, 5, 1, "mouse", -1, 0)
+	evs := make([]kui.Event, 8)
+	if n := p.ui.q.DrainEvents(evs); n != 0 || p.host.Get("children").Get("length").Int() != 0 {
+		t.Error("closed, has", n, "events")
+	}
+	var in Input
+	in.Close()
+	if in.Configure(js.Undefined(), InputConfig{Events: &p.ui.q}) == nil || in.Configure(p.host, InputConfig{}) == nil {
+		t.Error("configured with nothing")
+	}
+}
