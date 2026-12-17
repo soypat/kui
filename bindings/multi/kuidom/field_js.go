@@ -7,57 +7,48 @@ import (
 	"github.com/soypat/kui"
 )
 
-// field is an <input> over the text a UI is editing, transparent and with the same text and
+// field is an <input> over the text of an entry of a UI, transparent and with the same text and
 // selection. The browser edits it, for keyboards, input methods, clipboards and screen readers to
 // work as in any page, and what it did is written as events: a selection and the text replacing it.
+//
+// One field serves all entries but credentials, while one is edited. Each credential has a field of
+// its own as long as it shows, since password managers look for them all, with the attributes that
+// tell what they are, and not for those that are invisible or change. Those of passwords are of
+// type password, which browsers neither show, copy nor read aloud.
 type field struct {
 	el      js.Value
-	node    kui.Handle // Input being edited. Zero if none, and el is hidden.
+	node    kui.Handle // Entry it is of. Zero if none, and el is hidden.
+	purpose kui.TextPurpose
+	shown   bool // Of a credential in the last list mirrored. The others are removed.
 	box     kui.Rect
 	size    uint16
 	max     int
 	text    string // What el has.
-	start   int    // Selection of el, in bytes of text.
+	start   int    // Selection of el, in bytes of text. Negative if unknown.
 	end     int
 	busy    bool // An input method is composing, and el is left alone.
-	refocus bool // The user pressed the UI, so it gets the keyboard.
 	css     []byte
 }
 
-func (f *field) configure(in *Input) {
+func (f *field) configure(in *Input, p kui.TextPurpose) {
 	doc := js.Global().Get("document")
+	f.purpose = p
 	f.el = doc.Call("createElement", "input")
-	for _, name := range [...]string{"autocomplete", "autocapitalize", "autocorrect"} {
+	kind, token := autocomplete(p)
+	f.el.Set("type", kind)
+	f.el.Call("setAttribute", "autocomplete", token)
+	for _, name := range [...]string{"autocapitalize", "autocorrect"} {
 		f.el.Call("setAttribute", name, "off")
 	}
 	f.el.Call("setAttribute", "spellcheck", "false")
 	f.el.Set("tabIndex", -1)
 	f.el.Get("style").Set("cssText", "display:none")
-	in.el.Call("appendChild", f.el)
-	in.listen(f.el, "input", func(js.Value) { f.changed(in) })
-	in.listen(f.el, "compositionstart", func(js.Value) { f.busy = true })
-	in.listen(f.el, "compositionend", func(js.Value) { f.busy = false; f.changed(in) })
-	in.listen(f.el, "beforeinput", func(e js.Value) {
-		if strings.HasPrefix(e.Get("inputType").String(), "history") {
-			e.Call("preventDefault") // Undoes edits of el, not those of the UI.
-		}
-	})
-	in.listen(f.el, "paste", func(e js.Value) {
-		e.Call("preventDefault")
-		if d := e.Get("clipboardData"); d.Truthy() {
-			in.paste(d.Call("getData", "text").String(), f.max)
-		}
-	})
-	// By a screen reader or a menu, since the pointer and the keys that move the caret are the UI's.
-	in.listen(doc, "selectionchange", func(js.Value) {
-		if f.node == 0 || f.busy || !f.focused() || f.el.Get("value").String() != f.text {
-			return
-		}
-		if start, end := f.selection(f.text); start != f.start || end != f.end {
-			f.start, f.end = start, end
-			in.write(in.events.Select(start, end))
-		}
-	})
+	if p == kui.PurposeText {
+		in.el.Call("appendChild", f.el)
+		return
+	}
+	f.el.Set("className", credentialClass)
+	in.form.Call("appendChild", f.el)
 }
 
 func (f *field) focused() bool {
@@ -69,17 +60,20 @@ func (f *field) selection(text string) (start, end int) {
 	return offset(text, f.el.Get("selectionStart").Int()), offset(text, f.el.Get("selectionEnd").Int())
 }
 
-// changed writes what the browser did to the text.
+// changed writes what the browser did to the text being edited.
 func (f *field) changed(in *Input) {
-	if f.node == 0 {
-		return
-	}
 	text := f.el.Get("value").String()
 	_, caret := f.selection(text)
 	start, end, s := edit(f.text, text, caret)
 	f.text = text
-	in.write(in.events.Select(start, end))
-	in.writeText(s, f.max)
+	f.writeSelect(in, start, end)
+	in.writeText(0, s, f.max)
+}
+
+// fill writes the text of a credential that is not being edited, which a password manager filled.
+func (f *field) fill(in *Input) {
+	f.text = f.el.Get("value").String()
+	in.writeText(f.node, f.text, f.max)
 }
 
 // keyDown handles keys pressed while editing. Typing, copying and pasting are the browser's. The rest
@@ -99,24 +93,38 @@ func (f *field) keyDown(in *Input, e js.Value, mods kui.KeyMods) {
 	}
 }
 
-// mirror makes el be what the UI edits.
-func (f *field) mirror(in *Input, t kui.TextInput) {
-	if t.Node == 0 {
-		was := f.node
-		f.node, f.busy = 0, false
-		if f.refocus || was != 0 && f.focused() {
-			f.refocus = false
-			in.focus(in.el) // Before hiding f.el, which would leave the keyboard to nobody.
-		}
-		if was != 0 {
-			f.el.Get("style").Set("display", "none")
-		}
+// selected writes the selection, if not what the UI has: of a screen reader or a menu, since the
+// pointer and the keys that move the caret are the UI's.
+func (f *field) selected(in *Input) {
+	if f.busy || !f.focused() || f.el.Get("value").String() != f.text {
 		return
 	}
-	isNew := t.Node != f.node
-	if isNew || t.Box != f.box || t.Style.Size != f.size {
+	if start, end := f.selection(f.text); start != f.start || end != f.end {
+		f.start, f.end = start, end
+		f.writeSelect(in, start, end)
+	}
+}
+
+// writeSelect writes the selection of a field, whose entry gets the focus of the UI if it is a
+// credential: password managers may go through several before the UI steps.
+func (f *field) writeSelect(in *Input, start, end int) {
+	ev := in.events.Select(start, end)
+	if f.purpose != kui.PurposeText {
+		ev.Node = f.node
+	}
+	in.write(ev)
+}
+
+// place puts el where the text of t is.
+func (f *field) place(in *Input, t *kui.TextInput) {
+	if len(f.css) == 0 || t.Node != f.node || t.Box != f.box || t.Style.Size != f.size {
 		f.box, f.size = t.Box, t.Style.Size
-		b := append(f.css[:0], "position:absolute;box-sizing:border-box;margin:0;border:0;padding:0;opacity:0;pointer-events:none;"...)
+		b := append(f.css[:0], "position:absolute;box-sizing:border-box;margin:0;border:0;padding:0;"...)
+		if f.purpose == kui.PurposeText {
+			b = append(b, "opacity:0;pointer-events:none;"...)
+		} else {
+			b = append(b, credentialStyle...)
+		}
 		b = box(b, t.Box)
 		size := float32(f.size)
 		if in.touched {
@@ -126,26 +134,36 @@ func (f *field) mirror(in *Input, t kui.TextInput) {
 		f.el.Get("style").Set("cssText", string(f.css))
 	}
 	f.node, f.max = t.Node, t.Max
-	if isNew {
-		f.busy = false
-		f.refocus = f.refocus || !in.elsewhere()
-	}
-	if f.refocus && in.pressed&^1 == 0 { // Phones show a keyboard only for a focus given when a finger is lifted.
-		f.refocus = false
-		if !f.focused() {
-			in.focus(f.el)
-		}
-	}
-	if f.text != t.Text || isNew {
-		f.text = strings.Clone(t.Text) // It is memory of the UI.
-		f.el.Set("value", f.text)
-		f.busy = false // Ends what was being composed, without telling.
-		f.start = -1
+}
+
+// mirror makes el have the text of t and, if it is being edited, its selection. isNew is whether it
+// was not until now.
+func (f *field) mirror(t *kui.TextInput, edited, isNew bool) {
+	if f.text != t.Text || isNew && f.purpose == kui.PurposeText {
+		f.setText(t.Text)
 	} else if f.busy {
 		return
 	}
-	if t.Start != f.start || t.End != f.end {
+	if isNew {
+		f.start = -1
+	}
+	if edited && (t.Start != f.start || t.End != f.end) {
 		f.start, f.end = t.Start, t.End
 		f.el.Call("setSelectionRange", units(f.text[:f.start]), units(f.text[:f.end]))
 	}
+}
+
+// setText makes the text of el be s, which may be memory of the UI.
+func (f *field) setText(s string) {
+	f.text = strings.Clone(s)
+	f.el.Set("value", f.text)
+	f.busy = false // Ends what was being composed, without telling.
+	f.start = -1
+}
+
+// clear hides el and takes its text out of the page.
+func (f *field) clear() {
+	f.node, f.text, f.busy = 0, "", false
+	f.el.Set("value", "")
+	f.el.Get("style").Set("display", "none")
 }

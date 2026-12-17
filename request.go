@@ -27,17 +27,37 @@ const (
 	RequestClipboardRead // clipboard-read
 )
 
-// TextInput is the text a UI is editing. Hosts whose platform has input methods, soft keyboards or
-// text fields of its own (phones, browsers) read it after each step, and deliver what those do to
-// the text as [EventSelect] and [EventText] events.
+// TextPurpose is what the text of an input is for. Hosts tell it to password managers, for them to
+// know what to fill.
+type TextPurpose uint8
+
+const (
+	PurposeText TextPurpose = iota // text
+	// PurposeUsername is the name of an account, or the email or telephone used as one.
+	PurposeUsername // username
+	// PurposePassword is the password an account has.
+	PurposePassword // password
+	// PurposeNewPassword is a password being chosen, when signing up or changing it.
+	PurposeNewPassword // new password
+	// PurposeOneTimeCode is a code sent to the user or generated to log in once.
+	PurposeOneTimeCode // one-time code
+)
+
+// Secret reports whether the text is a password: neither shown nor copied by UIs.
+func (p TextPurpose) Secret() bool { return p == PurposePassword || p == PurposeNewPassword }
+
+// TextInput is the text of an input of a UI, i.e. the one being edited. Hosts whose platform has
+// input methods, soft keyboards, text fields or password managers of its own (phones, browsers) read
+// it after each step, and deliver what those do to the text as [EventSelect] and [EventText] events.
 type TextInput struct {
 	Node Handle // Input being edited. Zero for none: hide soft keyboards.
-	Text string // Memory of the UI, valid until its next step.
+	Text string // Memory of the UI, valid until its next step. Not masked if it is a password.
 	// Start and End are the selected byte range of Text, equal when nothing is selected.
 	Start, End int
 	Max        int  // Most bytes Text can have.
 	Box        Rect // Where the text is, to be kept visible.
 	Style      TextStyle
+	Purpose    TextPurpose
 }
 
 // Request is a request from a UI to its host platform, the counterpart of input [Event]s.

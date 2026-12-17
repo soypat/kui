@@ -241,11 +241,11 @@ func newPage(t *testing.T) *page {
 		w     kuiscene.WidgetBuilder
 		entry kui.Handle
 	}{&p.ui, &p.window} {
-		check(u.eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 16, FontMeasurer: kui2go.TextMono{}}))
+		check(u.eng.Configure(kui2go.LayoutBasicConfig{MaxNodes: 16, FontMeasurer: kui2go.TextMono{CharWidth: 7, LineHeight: 13}}))
 		check(u.scene.Configure(kuiscene.Config{
 			Memory: kuiscene.NewMemory(kuiscene.MemoryConfig{MaxNodes: 15, TextBytes: 1024, MaxEvents: 64}), Engine: &u.eng, Viewport: kui.Size{W: 400, H: 300},
 			RootStyle: kui.LayoutStyle{Direction: kui.TopToBottom, Width: kui.Grow(0, 0), Height: kui.Grow(0, 0)}}))
-		check(u.w.Configure(&u.scene, kuiscene.WidgetConfig{FontMeasurer: kui2go.TextMono{}}))
+		check(u.w.Configure(&u.scene, kuiscene.WidgetConfig{FontMeasurer: kui2go.TextMono{CharWidth: 7, LineHeight: 13}}))
 		u.entry = u.w.Entry(u.scene.Root(), "", entryMax)
 		u.w.Button(u.scene.Root(), "button")
 		check(u.w.Err())
@@ -263,7 +263,8 @@ func (p *page) step(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.in.Apply(p.ui.scene.Requests())
-	p.in.Mirror(p.ui.w.TextInput())
+	var credentials [4]kui.TextInput
+	p.in.Mirror(p.ui.w.TextInput(), credentials[:p.ui.w.Credentials(credentials[:])])
 }
 
 // stepWindow steps the other UI with e, or with text if it is not empty.
@@ -411,7 +412,7 @@ func TestEditing(t *testing.T) {
 
 func TestPaste(t *testing.T) {
 	p := newPage(t)
-	p.in.field.refocus = true
+	p.in.refocus = true
 	p.ui.scene.SetFocus(p.ui.entry)
 	p.step(t)
 	paste := func(s string) {
@@ -437,6 +438,354 @@ func TestPaste(t *testing.T) {
 	if got := p.ui.scene.Text(p.ui.entry); got != "onetwo" {
 		t.Errorf("pasted %q", got)
 	}
+}
+
+// newLogin is newPage with a username and a password to log in with under its entry.
+func newLogin(t *testing.T) (p *page, user, password kui.Handle) {
+	p = newPage(t)
+	user = p.ui.w.Credential(p.ui.scene.Root(), kui.PurposeUsername, "", 40)
+	password = p.ui.w.Credential(p.ui.scene.Root(), kui.PurposePassword, "", 40)
+	if err := p.ui.w.Err(); err != nil {
+		t.Fatal(err)
+	}
+	p.step(t)
+	if len(p.in.credentials) != 2 {
+		t.Fatal(len(p.in.credentials), "fields of credentials")
+	}
+	return p, user, password
+}
+
+func dispatch(el js.Value, class, name string) {
+	el.Call("dispatchEvent", js.Global().Get(class).New(name, map[string]any{"bubbles": true, "cancelable": true}))
+}
+
+// TestCredentialFields checks that the page has what password managers look for.
+func TestCredentialFields(t *testing.T) {
+	p, user, password := newLogin(t)
+	inputs := p.host.Call("querySelectorAll", "form input")
+	for i, want := range []struct {
+		node        kui.Handle
+		kind, token string
+	}{{user, "text", "username"}, {password, "password", "current-password"}} {
+		el := inputs.Index(i)
+		if kind, token := el.Get("type").String(), el.Get("autocomplete").String(); kind != want.kind || token != want.token {
+			t.Errorf("field %d is of type %s for %s, want %s for %s", i, kind, token, want.kind, want.token)
+		}
+		b, pad, h := p.ui.scene.Bounds(want.node), p.ui.scene.Style(want.node).Padding, rectOf(p.host)
+		box := kui.Rect{X: h.X + b.X + pad.Left, Y: h.Y + b.Y + pad.Top, W: b.W - pad.Left - pad.Right, H: b.H - pad.Top - pad.Bottom}
+		if got := rectOf(el); got != box {
+			t.Errorf("field %d is at %v, want %v", i, got, box)
+		}
+		if at := doc.Call("elementFromPoint", box.X+box.W/2, box.Y+box.H/2); !at.Equal(el) {
+			t.Errorf("field %d is under %v", i, at.Get("outerHTML"))
+		}
+		style := js.Global().Call("getComputedStyle", el)
+		if style.Get("opacity").String() != "1" || style.Get("visibility").String() != "visible" || el.Get("name").String() != "" {
+			t.Errorf("field %d: opacity %v, %v, name %q", i, style.Get("opacity"), style.Get("visibility"), el.Get("name"))
+		}
+		// But not seen.
+		const clear = "rgba(0, 0, 0, 0)"
+		selection := js.Global().Call("getComputedStyle", el, "::selection")
+		for _, c := range []js.Value{style.Get("backgroundColor"), style.Get("webkitTextFillColor"), style.Get("caretColor"), selection.Get("backgroundColor")} {
+			if c.String() != clear {
+				t.Errorf("field %d shows something of color %v", i, c)
+			}
+		}
+	}
+	// Told only of the one being edited, as hosts that do not know of credentials are.
+	p.in.refocus = true
+	p.ui.scene.SetFocus(password)
+	p.step(t)
+	p.in.Mirror(p.ui.w.TextInput(), nil)
+	if n := len(p.in.credentials); n != 1 || p.in.editing.el.Get("type").String() != "password" || !p.in.editing.focused() {
+		t.Error("the field of a password is none of its own, of", n)
+	}
+}
+
+// TestFill fills credentials in the ways password managers do.
+func TestFill(t *testing.T) {
+	for name, fill := range map[string]func(el js.Value, s string){
+		// With events that have no key, and without focus.
+		"browser": func(el js.Value, s string) {
+			dispatch(el, "Event", "focus")
+			dispatch(el, "Event", "keydown")
+			el.Set("value", s)
+			for _, name := range []string{"input", "change", "keyup", "blur"} {
+				dispatch(el, "Event", name)
+			}
+		},
+		"extension": func(el js.Value, s string) {
+			el.Call("click")
+			el.Call("focus")
+			dispatch(el, "KeyboardEvent", "keydown")
+			el.Set("value", s)
+			for _, name := range []string{"keyup", "input", "change"} {
+				dispatch(el, "Event", name)
+			}
+			el.Call("blur")
+		},
+		"script": func(el js.Value, s string) {
+			el.Set("value", s)
+			el.Call("dispatchEvent", js.Global().Get("Event").New("change"))
+		},
+	} {
+		for _, focus := range []string{"nothing", "entry", "username", "password"} {
+			for _, stepped := range []bool{false, true} { // The UI may step between events, or after them all.
+				name := fmt.Sprintf("%s, with %s focused, stepping %v", name, focus, stepped)
+				p, user, password := newLogin(t)
+				p.in.refocus = true
+				p.ui.scene.SetFocus(map[string]kui.Handle{"entry": p.ui.entry, "username": user, "password": password}[focus])
+				p.step(t)
+				p.step(t)
+				for range 2 { // Again replaces it.
+					for i, s := range []string{"gopher ñ", "hunter 2😀"} {
+						fill(p.in.credentials[i].el, s)
+						if stepped {
+							p.step(t)
+						}
+					}
+				}
+				p.step(t)
+				p.step(t)
+				if u, pw, e := p.ui.scene.Text(user), p.ui.scene.Text(password), p.ui.scene.Text(p.ui.entry); u != "gopher ñ" || pw != "hunter 2😀" || e != "" {
+					t.Errorf("%s: username %q, password %q, the other entry %q", name, u, pw, e)
+				}
+				if p.in.Dropped() != 0 || len(p.ui.scene.Errors()) != 0 {
+					t.Errorf("%s: dropped %d, errors %v", name, p.in.Dropped(), p.ui.scene.Errors())
+				}
+				p.in.Close()
+			}
+		}
+	}
+
+	p, user, password := newLogin(t)
+	fields := p.in.credentials
+	for _, s := range []string{"before", strings.Repeat("x", 41)} {
+		fields[1].el.Set("value", s)
+		dispatch(fields[1].el, "Event", "input")
+		p.step(t)
+	}
+	if got, el := p.ui.scene.Text(password), fields[1].el.Get("value").String(); got != "before" || el != "before" {
+		t.Errorf("a password too long leaves %q, and %q in its field", got, el)
+	}
+
+	// The UI follows the focus, as that of the arrows of a phone's keyboard.
+	fields[0].el.Call("focus")
+	p.step(t)
+	if p.ui.scene.Focus() != user || !fields[0].focused() {
+		t.Error("the UI did not follow the focus to the username")
+	}
+	fields[1].el.Call("focus")
+	p.step(t)
+	if p.ui.scene.Focus() != password || !fields[1].focused() || p.in.editing != fields[1] {
+		t.Error("the UI did not follow the focus to the password")
+	}
+	doc.Call("execCommand", "insertText", false, "after")
+	p.step(t)
+	if !p.press("Backspace", 0) {
+		t.Error("the browser handles Backspace")
+	}
+	p.step(t)
+	if got := p.ui.scene.Text(password); got != "beforeafte" && got != "aftebefore" {
+		t.Errorf("edited, the password is %q", got)
+	}
+}
+
+// TestPasswordSecret checks that a password is only in its field, which does not give it, and not once
+// it is not shown.
+func TestPasswordSecret(t *testing.T) {
+	const secret = "hunter2"
+	p, user, password := newLogin(t)
+	var painter Painter
+	var l kui.DrawList
+	l.Reset(make([]kui.DrawCmd, 0, 64), make([]byte, 0, 1024))
+	if err := painter.Configure(p.host, PainterConfig{Fonts: newFonts(t)}); err != nil {
+		t.Fatal(err)
+	}
+	p.in.refocus = true
+	p.ui.scene.SetFocus(password)
+	p.step(t)
+	doc.Call("execCommand", "insertText", false, secret)
+	p.press("KeyA", kui.KeyModCtrl)
+	p.step(t)
+	paint := func() string {
+		l.Clear()
+		if err := p.ui.scene.Paint(&l); err != nil {
+			t.Fatal(err)
+		}
+		painter.Paint(&l)
+		return p.host.Get("outerHTML").String()
+	}
+	html, el := paint(), p.in.editing.el
+	if p.ui.scene.Text(password) != secret || strings.Contains(html, secret) || !strings.Contains(html, strings.Repeat("*", len(secret))) {
+		t.Errorf("password %q painted as %s", p.ui.scene.Text(password), html)
+	}
+	if b := rectOf(el); !doc.Call("elementFromPoint", b.X+1, b.Y+b.H/2).Equal(el) {
+		t.Error("what is painted is over the field")
+	}
+	for _, command := range []string{"copy", "cut"} {
+		if el.Get("selectionEnd").Int() != len(secret) || doc.Call("execCommand", command).Bool() {
+			t.Error("the browser can", command, "the password")
+		}
+	}
+
+	// Showing the entry again later has the password, and the page nothing meanwhile.
+	p.ui.scene.SetFlags(password, kuiscene.FlagFocusable|kuiscene.FlagHidden)
+	p.step(t)
+	p.step(t)
+	if len(p.in.credentials) != 1 || el.Get("isConnected").Bool() || el.Get("value").String() != "" || !doc.Get("activeElement").Equal(p.host) {
+		t.Errorf("hidden: %d fields, in the page %v with %q, the focus is at %v", len(p.in.credentials), el.Get("isConnected"), el.Get("value"), doc.Get("activeElement").Get("outerHTML"))
+	}
+	p.ui.scene.SetFlags(password, kuiscene.FlagFocusable)
+	p.step(t)
+	if len(p.in.credentials) != 2 || p.in.credentials[1].el.Get("value").String() != secret {
+		t.Error("shown again without the password")
+	}
+	el = p.in.credentials[1].el
+	p.ui.scene.RemoveNode(user)
+	p.ui.scene.RemoveNode(password)
+	p.step(t)
+	if p.host.Call("querySelector", "form input").Truthy() || el.Get("value").String() != "" {
+		t.Error("removed, but not from the page")
+	}
+
+	// Nor do entries leave what was written in them.
+	p.ui.scene.SetFocus(p.ui.entry)
+	p.step(t)
+	doc.Call("execCommand", "insertText", false, secret)
+	p.step(t)
+	p.ui.scene.SetFocus(0)
+	p.step(t)
+	p.step(t)
+	if p.ui.scene.Text(p.ui.entry) != secret || p.in.field.el.Get("value").String() != "" {
+		t.Errorf("left an entry with %q, and its field with %q", p.ui.scene.Text(p.ui.entry), p.in.field.el.Get("value"))
+	}
+	p.ui.scene.SetFocus(p.ui.entry)
+	p.step(t)
+	if p.in.field.el.Get("value").String() != secret {
+		t.Error("editing again without the text")
+	}
+}
+
+// TestSubmit checks that submitting the form is an Enter, once, and never leaves the page.
+func TestSubmit(t *testing.T) {
+	p, _, password := newLogin(t)
+	submits := 0
+	count := js.FuncOf(func(_ js.Value, a []js.Value) any {
+		if submits++; !a[0].Get("defaultPrevented").Bool() {
+			t.Error("the page submits the form")
+		}
+		return nil
+	})
+	defer count.Release()
+	doc.Call("addEventListener", "submit", count)
+	defer doc.Call("removeEventListener", "submit", count)
+	enters := func() (n int) {
+		p.step(t)
+		for _, e := range p.ui.scene.Events() {
+			if e.Kind == kuiscene.EventActivate {
+				n++
+			}
+		}
+		return n
+	}
+	p.in.form.Call("requestSubmit")
+	if n := enters(); n != 0 || submits != 1 {
+		t.Errorf("submitted without editing: %d submits, %d activated", submits, n)
+	}
+	p.in.refocus = true
+	p.ui.scene.SetFocus(password)
+	p.step(t)
+	p.in.form.Call("requestSubmit")
+	if n := enters(); n != 1 || submits != 2 {
+		t.Errorf("submitted: %d submits, %d activated", submits, n)
+	}
+	if !p.press("Enter", 0) || enters() != 1 || submits != 2 {
+		t.Error("Enter is not the UI's alone")
+	}
+	at := js.Global().Get("location").Get("href").String()
+	p.in.form.Call("submit")
+	for range 2 { // Without credentials, then with.
+		p.in.Submitted("gopher", "hunter2")
+		p.ui.w.SetEntryText(password, "hunter2")
+		p.ui.w.SetEntryText(p.ui.w.Credential(p.ui.scene.Root(), kui.PurposeUsername, "", 40), "gopher")
+		if n := enters(); n != 0 {
+			t.Error("telling password managers is an Enter")
+		}
+	}
+	if submits != 4 {
+		t.Error("password managers are told", submits-2, "times, want 2")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if now := js.Global().Get("location").Get("href").String(); now != at {
+		t.Errorf("went from %s to %s", at, now)
+	}
+	sheets := func() int { return doc.Get("adoptedStyleSheets").Length() }
+	before := sheets()
+	p.in.Close()
+	if n := sheets(); n != before-1 || p.host.Get("children").Length() != 0 {
+		t.Errorf("closed, leaves %s and %d style sheets of %d", p.host.Get("innerHTML"), n, before)
+	}
+}
+
+// TestSubmitted checks that password managers are told what the server accepted, and not what the user
+// typed while it answered, which stays in the UI.
+func TestSubmitted(t *testing.T) {
+	var stored, read string
+	store := js.FuncOf(func(_ js.Value, a []js.Value) any {
+		stored = a[0].Get("id").String() + " " + a[0].Get("password").String()
+		return js.Global().Get("Promise").Call("resolve")
+	})
+	defer store.Release()
+	credentials := js.Global().Get("navigator").Get("credentials")
+	credentials.Set("store", store)
+	defer credentials.Delete("store")
+	var p *page
+	submit := js.FuncOf(func(js.Value, []js.Value) any { // As extensions do.
+		read = ""
+		for _, f := range p.in.credentials {
+			read += f.el.Get("value").String() + " "
+		}
+		return nil
+	})
+	defer submit.Release()
+	doc.Call("addEventListener", "submit", submit)
+	defer doc.Call("removeEventListener", "submit", submit)
+
+	p, user, password := newLogin(t)
+	expect := func(name, wantRead, wantStored string) {
+		t.Helper()
+		if read != wantRead || stored != wantStored {
+			t.Errorf("%s: fields have %q, stored %q, want %q and %q", name, read, stored, wantRead, wantStored)
+		}
+		read, stored = "", ""
+	}
+	p.ui.w.SetEntryText(user, "gopher")
+	p.ui.w.SetEntryText(password, "accepted")
+	p.in.refocus = true
+	p.ui.scene.SetFocus(password)
+	p.step(t)
+	doc.Call("execCommand", "insertText", false, "X")
+	p.step(t)
+	p.in.Submitted("gopher", "accepted")
+	expect("edited since", "gopher accepted ", "gopher accepted")
+	p.step(t)
+	time.Sleep(20 * time.Millisecond) // For the browser to tell of selections.
+	p.step(t)
+	if got, el := p.ui.scene.Text(password), p.in.editing.el.Get("value").String(); got != "acceptedX" || el != got {
+		t.Errorf("after submitting the entry has %q and its field %q", got, el)
+	}
+	if start, end := p.ui.w.Selection(password); start != len("acceptedX") || end != start {
+		t.Errorf("after submitting [%d,%d) is selected", start, end)
+	}
+
+	p.in.Submitted("gopher", "")
+	expect("username alone", "gopher acceptedX ", "")
+
+	p.ui.w.Credential(p.ui.scene.Root(), kui.PurposeNewPassword, "", 40)
+	p.step(t)
+	p.in.Submitted("gopher", "new")
+	expect("password changed", "gopher acceptedX new ", "gopher new")
 }
 
 func TestPointers(t *testing.T) {

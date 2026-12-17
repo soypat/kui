@@ -22,6 +22,10 @@ const (
 	ErrMaxRequests // request dropped: MaxRequests too small
 	ErrMaxTimers   // timer not set: MaxTimers too small
 	ErrMaxEvents   // widget event dropped: MaxEvents too small
+	// ErrTextRefused is text longer than what its password entry holds, however it got there, or
+	// than the entry that a password manager fills, see [WidgetBuilder.Credential]. The entry keeps
+	// the text it had, since the user could not tell that a password was cut.
+	ErrTextRefused // text refused: too long for its entry
 	numErrors
 )
 
@@ -31,8 +35,8 @@ func (kind ErrorKind) Error() string { return kind.String() }
 // ErrorEvent tells what failed and where.
 type ErrorEvent struct {
 	Node kui.Handle // Node that failed, i.e. to highlight. Zero if none.
-	// Need is the size in bytes that would have been enough: of the entry for [ErrTextCut], of the
-	// buffer for [ErrTextBytes] and [ErrRequestText]. Zero for other kinds.
+	// Need is the size in bytes that would have been enough: of the entry for [ErrTextCut] and
+	// [ErrTextRefused], of the buffer for [ErrTextBytes] and [ErrRequestText]. Zero for other kinds.
 	Need uint32
 	Kind ErrorKind
 }

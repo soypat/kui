@@ -119,7 +119,7 @@ func (fb *FileBrowser) Configure(w *WidgetBuilder, parent kui.Handle, cfg FileBr
 	fb.rowH = fb.lineH + th.Padding
 	b := w.b()
 	fb.root = b.Box(parent, &kui.LayoutStyle{Direction: kui.TopToBottom, Width: kui.Grow(0, 0), Height: kui.Grow(0, 0), Gap: th.Gap}, &Visual{})
-	fb.path = w.entry(fb.root, fb.kindPath, "", fb.listing.MaxPathLen())
+	fb.path = w.entry(fb.root, fb.kindPath, kui.PurposeText, "", fb.listing.MaxPathLen())
 	fb.list = b.Node(fb.root, fb.kindList, &kui.LayoutStyle{
 		Direction: kui.TopToBottom, Width: kui.Grow(0, 0), Height: kui.Grow(0, 0),
 		ClipY: true, Padding: kui.Insets{Right: th.ScrollBarSize},

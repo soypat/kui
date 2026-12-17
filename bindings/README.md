@@ -27,4 +27,4 @@ binding.
   - [kuicogent](./multi/kuicogent/): [Cogent Core](https://cogentcore.org/core): window events, painting with its painter and text measuring with its shaper. A module of its own, since Cogent Core requires Go 1.27.
   - [kuidom](./multi/kuidom/): web pages, for programs built with `GOOS=js GOARCH=wasm`: input of an HTML element, painting with HTML
     elements and text measuring, laid out as in a window. Text inputs are edited with the browser's own keyboard, input methods and
-    clipboard. Its tests run in Chrome, if there is one.
+    clipboard, and credentials filled and saved by password managers: see [its example](./multi/kuidom/examples/login/). Its tests run in Chrome, if there is one.

@@ -14,12 +14,13 @@ func _() {
 	_ = x[ErrMaxRequests-4]
 	_ = x[ErrMaxTimers-5]
 	_ = x[ErrMaxEvents-6]
-	_ = x[numErrors-7]
+	_ = x[ErrTextRefused-7]
+	_ = x[numErrors-8]
 }
 
-const _ErrorKind_name = "text cut to fit its entrytext not set: TextBytes too smalltext not copied: RequestTextBytes too smallrequest dropped: MaxRequests too smalltimer not set: MaxTimers too smallwidget event dropped: MaxEvents too smallnumErrors"
+const _ErrorKind_name = "text cut to fit its entrytext not set: TextBytes too smalltext not copied: RequestTextBytes too smallrequest dropped: MaxRequests too smalltimer not set: MaxTimers too smallwidget event dropped: MaxEvents too smalltext refused: too long for its entrynumErrors"
 
-var _ErrorKind_index = [...]uint8{0, 25, 58, 101, 139, 173, 214, 223}
+var _ErrorKind_index = [...]uint16{0, 25, 58, 101, 139, 173, 214, 250, 259}
 
 func (i ErrorKind) String() string {
 	idx := int(i) - 1

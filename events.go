@@ -1,6 +1,6 @@
 package kui
 
-//go:generate stringer -linecomment -type=EventKind,keymod,PointerButton,errGeneric,Key,Wrap,Align,Direction,SizeKind,VAlign,AttachTo,AttachPoint,DrawOp,Cursor,RequestKind -output=stringers.go
+//go:generate stringer -linecomment -type=EventKind,keymod,PointerButton,errGeneric,Key,TextWrap,AlignH,Direction,SizeKind,AlignV,AttachTo,AttachPoint,DrawOp,Cursor,RequestKind,TextPurpose -output=stringers.go
 
 import (
 	"math"
@@ -39,7 +39,7 @@ type EventWriter interface {
 // usually on a type defined as Event. Routed events have Node set and positions relative to the node's box.
 type Event struct {
 	Time         int64         // Monotonic time of event in nanoseconds, arbitrary epoch.
-	Node         Handle        // Target node. Zero until the router resolves it.
+	Node         Handle        // Target node. Zero until the router resolves it, but for an [EventText] or [EventSelect] of the host for a node.
 	X, Y, DX, DY float32       // Geometry in logical pixels, e.g. pointer position (X,Y), scroll amount (DX,DY).
 	Code         uint32        // [Key] for key events, rune for single-rune text. Opaque text offset when Len>0. Start of an [EventSelect].
 	Len          uint16        // Byte length of multi-rune text/preedit (e.g. paste, IME) and of an [EventSelect]. Zero otherwise.
@@ -226,6 +226,8 @@ const (
 	// EventText is committed text input. If Len is zero Code is a single rune,
 	// otherwise Code and Len are the offset and length of UTF-8 text in the queue's text buffer.
 	// DX is the number of bytes the host cut from its end, see [RequestClipboardRead].
+	// It is input of the focused node, unless the host sets Node: then it replaces all of the text
+	// of that one, focused or not, as when a password manager fills it.
 	EventText // text
 	// EventPreedit is IME composition text, encoded like KindText. An empty preedit ends composition.
 	EventPreedit // preedit
@@ -246,7 +248,8 @@ const (
 	EventFrame // frame
 	// EventSelect selects the Len bytes from offset Code of the focused input's text, with the
 	// caret at their end. An [EventText] after it replaces them: how hosts whose platform edits
-	// text itself, such as browsers, deliver its edits. See [TextInput].
+	// text itself, such as browsers, deliver its edits. See [TextInput]. If the host sets Node that
+	// input gets the focus first, as when the platform moves between its text fields by itself.
 	EventSelect // select
 	numEventKinds
 

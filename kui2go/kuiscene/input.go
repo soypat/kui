@@ -286,7 +286,17 @@ func (scene *Scene) route(ev *kui.Event) {
 		default:
 			scene.emitFocused(ev)
 		}
-	case kui.EventKeyUp, kui.EventText, kui.EventPreedit, kui.EventSelect, kui.EventFocus:
+	case kui.EventText:
+		if ev.IsRouted() {
+			scene.emitFill(ev)
+		} else {
+			scene.emitFocused(ev)
+		}
+	case kui.EventSelect:
+		if !ev.IsRouted() || scene.SetFocus(ev.Node) == nil {
+			scene.emitFocused(ev)
+		}
+	case kui.EventKeyUp, kui.EventPreedit, kui.EventFocus:
 		scene.emitFocused(ev)
 	case kui.EventResize:
 		scene.SetViewport(kui.Size{W: ev.X, H: ev.Y})
@@ -298,6 +308,16 @@ func (scene *Scene) emitFocused(ev *kui.Event) {
 	if scene.Valid(scene.focus) {
 		e := NodeEvent(*ev)
 		e.Node = scene.focus
+		scene.Emit(e)
+	}
+}
+
+// emitFill delivers the text ev that the host wrote for a node, if it is one the user sees and could
+// type in.
+func (scene *Scene) emitFill(ev *kui.Event) {
+	if i, err := scene.resolve(ev.Node); err == nil && scene.receivesInput(i) && scene.visible(i) {
+		e := NodeEvent(*ev)
+		e.Kind = EventFill
 		scene.Emit(e)
 	}
 }

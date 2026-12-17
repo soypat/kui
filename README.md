@@ -29,6 +29,13 @@ cd bindings/multi/kuicogent/examples/window
 go run .
 ```
 
+## web page example
+A page to sign up and log in, painted with HTML elements, that password managers fill and save:
+```
+cd bindings
+go run ./multi/kuidom/examples/login
+```
+
 
 
 ## kui2go

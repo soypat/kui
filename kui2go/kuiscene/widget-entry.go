@@ -37,16 +37,35 @@ func (ed *edit) selection() (lo, hi int) { return min(ed.caret, ed.anchor), max(
 // Input method composition ([kui.EventPreedit]) is not displayed. Hosts with text editing of their
 // own read the entry being edited with [WidgetBuilder.TextInput].
 func (w *WidgetBuilder) Entry(parent kui.Handle, s string, maxLen int) kui.Handle {
-	return w.entry(parent, w.kinds.Entry, s, maxLen)
+	return w.entry(parent, w.kinds.Entry, kui.PurposeText, s, maxLen)
+}
+
+// Credential adds an entry like [WidgetBuilder.Entry] for something the user logs in with, which
+// password managers can fill if the host has them, see [WidgetBuilder.Credentials]. When one does
+// the entry emits [EventChanged] without getting focus. Text too long to fill it is refused whole,
+// see [ErrTextRefused].
+//
+// Passwords ([kui.TextPurpose.Secret]) are of kind Password. They show [Theme.Mask] in place of each
+// letter, so they are in no draw list, cannot be copied nor cut to the clipboard, move and select
+// as a single word, and refuse any text that does not fit, also when created.
+func (w *WidgetBuilder) Credential(parent kui.Handle, purpose kui.TextPurpose, s string, maxLen int) kui.Handle {
+	kind := w.kinds.Entry
+	if purpose > kui.PurposeOneTimeCode {
+		w.b().Fail(kui.ErrInvalidConfig)
+		return 0
+	} else if purpose.Secret() {
+		kind = w.kinds.Password
+	}
+	return w.entry(parent, kind, purpose, s, maxLen)
 }
 
 // entry adds an entry of the given kind, whose spec must update and paint it like an entry.
-func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int) kui.Handle {
+func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, purpose kui.TextPurpose, s string, maxLen int) kui.Handle {
 	b := w.b()
 	if w.measurer == nil {
 		b.Fail(kui.ErrInvalidConfig)
 		return 0
-	} else if maxLen > cap(w.scene.mem.reqText) {
+	} else if maxLen > cap(w.scene.mem.reqText) && !purpose.Secret() { // Passwords are not copied.
 		b.Fail(w.scene.fail(ErrRequestText, 0, maxLen))
 		return 0
 	}
@@ -62,6 +81,7 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int
 	}
 	h := b.Node(parent, kind, &style, &vis)
 	if h != 0 {
+		b.Fail(w.scene.SetState(h, uint32(purpose)<<statePurposeShift))
 		b.Fail(w.scene.ReserveText(h, maxLen))
 		b.Fail(w.SetEntryText(h, s))
 		b.SetFlags(h, FlagFocusable)
@@ -69,12 +89,32 @@ func (w *WidgetBuilder) entry(parent kui.Handle, kind Kind, s string, maxLen int
 	return h
 }
 
+// isSecret reports whether entry n holds a password. Its kind tells, since programs can change the
+// state of nodes.
+func (w *WidgetBuilder) isSecret(n kui.Handle) bool { return w.scene.Kind(n) == w.kinds.Password }
+
+// purpose returns what the text of entry n is for, [kui.PurposeText] for nodes that are not entries.
+func (w *WidgetBuilder) purpose(n kui.Handle) kui.TextPurpose {
+	kind := w.scene.Kind(n)
+	p := kui.TextPurpose(w.scene.State(n) & statePurposeMask >> statePurposeShift)
+	if kind == w.kinds.Password && !p.Secret() {
+		return kui.PurposePassword
+	} else if kind != w.kinds.Entry && kind != w.kinds.Password {
+		return kui.PurposeText
+	}
+	return p
+}
+
 // SetEntryText sets the text of entry h without emitting events, truncated at a rune boundary
-// to its capacity, see [ErrTextCut]. The caret of an entry being edited moves to the end of the text, while
+// to its capacity, see [ErrTextCut], but for passwords, which keep theirs and return
+// [ErrTextRefused]. The caret of an entry being edited moves to the end of the text, while
 // [Scene.SetText] leaves it where it was if the text is long enough.
 func (w *WidgetBuilder) SetEntryText(h kui.Handle, s string) error {
 	k := w.scene
 	if c := k.TextCap(h); len(s) > c {
+		if w.isSecret(h) {
+			return k.fail(ErrTextRefused, h, len(s))
+		}
 		k.fail(ErrTextCut, h, len(s))
 		s = s[:runeFloor(s, c)]
 	}
@@ -100,11 +140,34 @@ func (w *WidgetBuilder) Selection(h kui.Handle) (start, end int) {
 // TextInput returns the entry being edited, of zero Node if there is none, for hosts to read after
 // each [Scene.Step].
 func (w *WidgetBuilder) TextInput() (in kui.TextInput) {
-	k, n := w.scene, w.edit.node
-	if n == 0 || n != k.Focus() {
-		return in
+	w.scene.ensureLayout() // Takes the focus from an entry hidden since.
+	if n := w.edit.node; n != 0 && n == w.scene.Focus() {
+		in = w.textInput(n)
 	}
-	in = kui.TextInput{Node: n, Text: k.Text(n), Max: k.TextCap(n), Box: k.Bounds(n), Style: k.Visual(n).Text}
+	return in
+}
+
+// Credentials writes to dst the entries of [WidgetBuilder.Credential] that show and receive input, in
+// layout order and edited or not, and returns how many, at most len(dst). Hosts with password
+// managers read them after each [Scene.Step], to let them fill and save what they have.
+func (w *WidgetBuilder) Credentials(dst []kui.TextInput) (n int) {
+	k := w.scene
+	k.ensureLayout()
+	for _, i := range k.mem.tree.Order {
+		if n == len(dst) {
+			break
+		}
+		if h := k.handle(i); w.purpose(h) != kui.PurposeText && k.receivesInput(i) && k.visible(i) {
+			dst[n] = w.textInput(h)
+			n++
+		}
+	}
+	return n
+}
+
+func (w *WidgetBuilder) textInput(n kui.Handle) kui.TextInput {
+	k := w.scene
+	in := kui.TextInput{Node: n, Text: k.Text(n), Max: k.TextCap(n), Box: k.Bounds(n), Style: k.Visual(n).Text, Purpose: w.purpose(n)}
 	in.Start, in.End = w.Selection(n)
 	pad := k.Style(n).Padding
 	in.Box.X += pad.Left
@@ -124,6 +187,9 @@ func (w *WidgetBuilder) updateEntry(k *Scene, n kui.Handle, e *NodeEvent) {
 	case EventFocusIn, gesture.Press:
 		// A press arrives before the focus it gives: start editing to place the caret.
 		w.beginEdit(n)
+	case EventFill:
+		w.fill(n, e)
+		return
 	}
 	if ed.node != n {
 		return // The remaining events only matter while editing.
@@ -154,6 +220,9 @@ func (w *WidgetBuilder) updateEntry(k *Scene, n kui.Handle, e *NodeEvent) {
 	case gesture.DoubleTap:
 		s := k.Text(n)
 		ed.anchor, ed.caret = wordStart(s, ed.caret), wordEnd(s, ed.caret)
+		if w.isSecret(n) {
+			ed.anchor, ed.caret = 0, len(s)
+		}
 	case kui.EventKeyDown:
 		w.editKey(n, e)
 	case kui.EventText:
@@ -203,6 +272,12 @@ func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
 	word := e.KeyMods&(kui.KeyModCtrl|kui.KeyModAlt) != 0 // Ctrl, or Option on macOS.
 	// Ctrl, or Command on macOS. Not with Alt: on Windows Ctrl and Alt are AltGr, which types.
 	shortcut := e.KeyMods&(kui.KeyModCtrl|kui.KeyModSuper) != 0 && e.KeyMods&kui.KeyModAlt == 0
+	secret := w.isSecret(n)
+	prevStop, nextStop := prevStop, nextStop
+	if word && secret { // Where its spaces are is not told.
+		prevStop = func(string, int, bool) int { return 0 }
+		nextStop = func(s string, _ int, _ bool) int { return len(s) }
+	}
 	move := func(to int) {
 		ed.caret = to
 		if !extend {
@@ -237,7 +312,7 @@ func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
 		k.Emit(NodeEvent{Node: n, Kind: EventActivate, Time: e.Time})
 	case shortcut && key == kui.KeyA:
 		ed.anchor, ed.caret = 0, len(s)
-	case shortcut && (key == kui.KeyC || key == kui.KeyX) && lo < hi:
+	case shortcut && (key == kui.KeyC || key == kui.KeyX) && lo < hi && !secret:
 		err := k.Request(kui.Request{Kind: kui.RequestClipboardWrite, Node: n}, s[lo:hi])
 		if key == kui.KeyX && err == nil { // Text that was not copied would be lost.
 			w.replace(n, lo, hi, "")
@@ -247,11 +322,28 @@ func (w *WidgetBuilder) editKey(n kui.Handle, e *NodeEvent) {
 	}
 }
 
+// fill replaces all of the text of n, a credential entry, with that of event e.
+func (w *WidgetBuilder) fill(n kui.Handle, e *NodeEvent) {
+	k := w.scene
+	if w.purpose(n) == kui.PurposeText {
+		return
+	}
+	size, err := k.insertEventText(n, 0, len(k.Text(n)), e, true)
+	if err != nil {
+		return
+	}
+	if w.edit.node == n {
+		w.edit.caret, w.edit.anchor = size, size
+		w.caretMoved(n, e.Time)
+	}
+	k.Emit(NodeEvent{Node: n, Kind: EventChanged})
+}
+
 // insertText replaces the selection with the text of event e and places the caret after it. See
 // [Scene.insertEventText].
 func (w *WidgetBuilder) insertText(n kui.Handle, e *NodeEvent) {
 	lo, hi := w.edit.selection()
-	size, err := w.scene.insertEventText(n, lo, hi, e)
+	size, err := w.scene.insertEventText(n, lo, hi, e, w.isSecret(n))
 	if err != nil || size == 0 && lo == hi {
 		return
 	}
@@ -288,15 +380,13 @@ func (w *WidgetBuilder) caretMoved(n kui.Handle, now int64) {
 	k.Repaint()
 	style := k.Style(n)
 	view := k.Bounds(n).W - style.Padding.Left - style.Padding.Right - 1 // Room for the caret.
-	s := k.Text(n)
-	st := &k.Visual(n).Text
-	x := w.measure(s[:ed.caret], st)
+	x := w.widthTo(n, ed.caret)
 	if x-ed.scroll > view {
 		ed.scroll = x - view
 	} else if x < ed.scroll {
 		ed.scroll = x
 	}
-	ed.scroll = max(min(ed.scroll, w.measure(s, st)-view), 0)
+	ed.scroll = max(min(ed.scroll, w.widthTo(n, len(k.Text(n)))-view), 0)
 	if style.Scroll.X != -ed.scroll {
 		style.Scroll.X = -ed.scroll
 		k.SetStyle(n, &style)
@@ -308,16 +398,39 @@ func (w *WidgetBuilder) measure(s string, st *kui.TextStyle) float32 {
 	return width
 }
 
+// widthTo returns the width of the first i bytes of entry n's text as they show.
+func (w *WidgetBuilder) widthTo(n kui.Handle, i int) (width float32) {
+	s, st := w.scene.Text(n)[:i], &w.scene.Visual(n).Text
+	if !w.isSecret(n) {
+		return w.measure(s, st)
+	}
+	for left := utf8.RuneCountInString(s); left > 0; left -= len(w.widths) {
+		width += w.measure(w.masks(left), st)
+	}
+	return width
+}
+
+// masks returns n masks of passwords, or as many as there are.
+func (w *WidgetBuilder) masks(n int) string {
+	size := len(w.mask) / len(w.widths) // Of one. The program may have changed the theme's since.
+	return w.mask[:min(n*size, len(w.mask))]
+}
+
 // offsetAt returns the byte offset of the rune boundary of entry n's text nearest to x,
 // relative to n's box.
 func (w *WidgetBuilder) offsetAt(n kui.Handle, x float32) int {
 	k := w.scene
 	s := k.Text(n)
 	st := &k.Visual(n).Text
+	secret := w.isSecret(n)
 	x += w.edit.scroll - k.Style(n).Padding.Left
 	best, bestDist := 0, abs(x)
 	for i := 0; i < len(s); {
-		n := w.measurer.MeasureRunes(w.widths[:], s[i:], st)
+		shown := s[i:]
+		if secret {
+			shown = w.masks(utf8.RuneCountInString(shown))
+		}
+		n := w.measurer.MeasureRunes(w.widths[:], shown, st)
 		if n == 0 {
 			break
 		}
@@ -345,24 +458,39 @@ func (w *WidgetBuilder) paintEntry(k *Scene, n kui.Handle, l *kui.DrawList) {
 	vis := k.Visual(n)
 	l.Rect(n, box, vis.Background, vis.Radius)
 	ed := &w.edit
+	style := k.Style(n)
+	x0 := box.X + style.Padding.Left + style.Scroll.X
+	inner := kui.Rect{Y: box.Y + style.Padding.Top, H: box.H - style.Padding.Top - style.Padding.Bottom}
 	if ed.node != n {
-		k.PaintText(n, l, vis.Text.Color)
+		w.paintEntryText(n, l, x0, inner)
 		return
 	}
-	style := k.Style(n)
-	s := k.Text(n)
-	ed.clamp(s)
-	x0 := box.X + style.Padding.Left - ed.scroll
-	inner := kui.Rect{Y: box.Y + style.Padding.Top, H: box.H - style.Padding.Top - style.Padding.Bottom}
+	ed.clamp(k.Text(n))
 	if lo, hi := ed.selection(); lo < hi {
-		a, b := w.measure(s[:lo], &vis.Text), w.measure(s[:hi], &vis.Text)
+		a, b := w.widthTo(n, lo), w.widthTo(n, hi)
 		inner.X, inner.W = x0+a, b-a
 		l.Rect(n, inner, w.theme.Selection, kui.DrawRadii{})
 	}
-	k.PaintText(n, l, vis.Text.Color)
+	w.paintEntryText(n, l, x0, inner)
 	if k.State(n)&stateCaret != 0 {
-		inner.X, inner.W = x0+w.measure(s[:ed.caret], &vis.Text), 1
+		inner.X, inner.W = x0+w.widthTo(n, ed.caret), 1
 		l.Rect(n, inner, w.theme.Caret, kui.DrawRadii{})
+	}
+}
+
+// paintEntryText draws the text of entry n, or its masks, from x0 on and in the height of line.
+func (w *WidgetBuilder) paintEntryText(n kui.Handle, l *kui.DrawList, x0 float32, line kui.Rect) {
+	st := &w.scene.Visual(n).Text
+	if !w.isSecret(n) {
+		w.scene.PaintText(n, l, st.Color)
+		return
+	}
+	line.X = x0
+	for left := utf8.RuneCountInString(w.scene.Text(n)); left > 0; left -= len(w.widths) {
+		s := w.masks(left)
+		line.W = w.measure(s, st)
+		l.Text(n, line, st.Color, s, st.FontID, st.Size, st.LetterSpacing, st.LineHeight)
+		line.X += line.W
 	}
 }
 

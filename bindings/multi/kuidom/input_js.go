@@ -2,7 +2,9 @@ package kuidom
 
 import (
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall/js"
 	"time"
 	"unicode/utf8"
@@ -59,13 +61,20 @@ type Input struct {
 	refused   js.Func
 	limit     int // Most bytes of the clipboard of use.
 
-	field field
+	field       field    // Of entries that are not credentials.
+	credentials []*field // Of credentials, as many as show.
+	editing     *field   // That of the entry being edited, nil if none.
+	refocus     bool     // The user pressed the UI, so it gets the keyboard.
+	form        js.Value // Has the fields of credentials. Undefined until there is one.
+	sheet       js.Value // CSSStyleSheet of form.
+	submitting  bool     // Submitted is telling password managers.
 }
 
 type listener struct {
-	on   js.Value
-	name string
-	f    js.Func
+	on      js.Value
+	name    string
+	capture bool
+	f       js.Func
 }
 
 // Configure binds in to el, an HTML element that can have children, so not a <canvas> but its
@@ -90,6 +99,7 @@ func (in *Input) Configure(el js.Value, cfg InputConfig) error {
 	contain(el)
 	el.Set("tabIndex", 0)
 	style := el.Get("style")
+	style.Set("isolation", "isolate") // Fields are over the rest of el, but not of the page.
 	style.Set("outline", "none")
 	style.Set("touchAction", "none") // Dragging a finger is an event, not the browser's scrolling.
 	style.Set("userSelect", "none")
@@ -108,7 +118,8 @@ func (in *Input) Configure(el js.Value, cfg InputConfig) error {
 	prevent := func(e js.Value) { e.Call("preventDefault") }
 	in.listen(el, "mousedown", prevent) // Moves the focus, which is done by Mirror.
 	in.listen(el, "contextmenu", prevent)
-	in.field.configure(in)
+	in.field.configure(in, kui.PurposeText)
+	in.listenFields()
 
 	in.framed = js.FuncOf(func(js.Value, []js.Value) any {
 		in.painted = false
@@ -136,7 +147,7 @@ func (in *Input) Close() {
 		return
 	}
 	for _, l := range in.listeners {
-		l.on.Call("removeEventListener", l.name, l.f)
+		l.on.Call("removeEventListener", l.name, l.f, l.capture)
 		l.f.Release()
 	}
 	in.observer.Call("disconnect")
@@ -149,20 +160,97 @@ func (in *Input) Close() {
 	in.pasted.Release()
 	in.refused.Release()
 	in.field.el.Call("remove")
+	in.field.clear()
+	in.removeForm()
 	in.timer.Stop()
 	*in = Input{}
 }
 
 // listen calls f with the events of el called name.
 func (in *Input) listen(el js.Value, name string, f func(e js.Value)) {
+	in.listenTo(el, name, false, f)
+}
+
+// listenTo is listen, also for the events of elements inside of el that do not bubble if capture.
+func (in *Input) listenTo(el js.Value, name string, capture bool, f func(e js.Value)) {
 	fn := js.FuncOf(func(_ js.Value, a []js.Value) any {
 		in.handling++
 		f(a[0])
 		in.handling--
 		return nil
 	})
-	el.Call("addEventListener", name, fn, map[string]any{"passive": false})
-	in.listeners = append(in.listeners, listener{on: el, name: name, f: fn})
+	el.Call("addEventListener", name, fn, map[string]any{"passive": false, "capture": capture})
+	in.listeners = append(in.listeners, listener{on: el, name: name, capture: capture, f: fn})
+}
+
+// listenFields handles the events of fields. It listens to the element they are in, so fields that
+// come and go leave nothing behind.
+func (in *Input) listenFields() {
+	listen := func(name string, f func(e js.Value, f *field)) {
+		in.listenTo(in.el, name, true, func(e js.Value) {
+			if of := in.fieldOf(e); of != nil && of.node != 0 {
+				f(e, of)
+			}
+		})
+	}
+	update := func(f *field) {
+		if f == in.editing {
+			f.changed(in)
+		} else {
+			f.fill(in)
+		}
+	}
+	listen("input", func(_ js.Value, f *field) { update(f) })
+	listen("change", func(_ js.Value, f *field) { // Some password managers tell with no other event.
+		if f.el.Get("value").String() != f.text {
+			update(f)
+		}
+	})
+	listen("compositionstart", func(_ js.Value, f *field) { f.busy = true })
+	listen("compositionend", func(_ js.Value, f *field) { f.busy = false; update(f) })
+	listen("beforeinput", func(e js.Value, _ *field) {
+		if strings.HasPrefix(e.Get("inputType").String(), "history") {
+			e.Call("preventDefault") // Undoes edits of el, not those of the UI.
+		}
+	})
+	listen("paste", func(e js.Value, f *field) {
+		if f != in.editing {
+			return // The browser pastes it, which is an input event.
+		}
+		e.Call("preventDefault")
+		if d := e.Get("clipboardData"); d.Truthy() {
+			in.paste(d.Call("getData", "text").String(), f.max)
+		}
+	})
+	in.listen(js.Global().Get("document"), "selectionchange", func(js.Value) {
+		if in.editing != nil {
+			in.editing.selected(in)
+		}
+	})
+	in.listen(in.el, "submit", func(e js.Value) {
+		if !in.form.Truthy() || !e.Get("target").Equal(in.form) {
+			return
+		}
+		e.Call("preventDefault") // Would leave the page.
+		if in.editing != nil && in.editing.purpose != kui.PurposeText && !in.submitting {
+			in.write(in.events.KeyDown(kui.KeyEnter)) // A password manager that logs in after filling.
+			in.write(in.events.KeyUp(kui.KeyEnter))
+		}
+	})
+}
+
+// fieldOf returns the field that e is an event of, or nil.
+func (in *Input) fieldOf(e js.Value) *field {
+	el := e.Get("target")
+	if el.Equal(in.field.el) {
+		return &in.field
+	}
+	for _, f := range in.credentials {
+		if el.Equal(f.el) {
+			return f
+		}
+	}
+	return nil
 }
 
 // Wait sleeps until the browser has events or, if ok, until the clock of events reaches deadline,
@@ -281,17 +369,19 @@ func (in *Input) copy(s string) {
 // paste writes the first limit bytes of s as text, telling how many it cut. A zero limit is none.
 func (in *Input) paste(s string, limit int) {
 	if s != "" {
-		in.writeText(s, limit)
+		in.writeText(0, s, limit)
 	}
 }
 
-// writeText is paste for an empty s too, which deletes what is selected.
-func (in *Input) writeText(s string, limit int) {
+// writeText is paste for an empty s too, which deletes what is selected. If node is not zero s
+// replaces all of its text instead.
+func (in *Input) writeText(node kui.Handle, s string, limit int) {
 	const most = 1<<16 - 1 // What an event can tell the length of.
 	if limit <= 0 || limit > most {
 		limit = most
 	}
 	ev := in.events.NewEvent(kui.EventText)
+	ev.Node = node
 	size := len(s)
 	s = cut(s, limit)
 	ev.DX = float32(size - len(s))
@@ -397,7 +487,7 @@ func (in *Input) pointerDown(e js.Value) {
 	}
 	in.pressed |= 1 << src
 	in.touched = src != 0
-	in.field.refocus = true
+	in.refocus = true
 	in.pointer(kui.EventPointerDown, e, src, b)
 }
 
@@ -424,7 +514,7 @@ func (in *Input) pointerUp(e js.Value, kind kui.EventKind) {
 		return
 	}
 	in.pressed &^= 1 << src
-	in.field.refocus = true
+	in.refocus = true
 	in.pointer(kind, e, src, ToButton(e.Get("button").Int()))
 }
 
@@ -466,10 +556,24 @@ func keyOf(e js.Value) kui.Key {
 	return ToKey(e.Get("key").String()) // Keyboards on a screen tell no code. Most names are the same.
 }
 
+// isKey reports whether e, called as the events of keys are, is one for the UI. Browsers and password
+// managers fill fields with events of no key, which have none of the properties of one, and keys
+// pressed in a field the UI is not editing, since it did not follow, are the browser's.
+func (in *Input) isKey(e js.Value) bool {
+	if !e.InstanceOf(js.Global().Get("KeyboardEvent")) {
+		return false
+	}
+	f := in.fieldOf(e)
+	return f == nil || f == in.editing
+}
+
 func (in *Input) keyDown(e js.Value) {
+	if !in.isKey(e) {
+		return
+	}
 	mods := in.setMods(e)
-	if in.field.node != 0 {
-		in.field.keyDown(in, e, mods)
+	if in.editing != nil {
+		in.editing.keyDown(in, e, mods)
 		return
 	}
 	k := keyOf(e)
@@ -488,6 +592,9 @@ func (in *Input) keyDown(e js.Value) {
 }
 
 func (in *Input) keyUp(e js.Value) {
+	if !in.isKey(e) {
+		return
+	}
 	in.setMods(e)
 	if k := keyOf(e); k != 0 {
 		in.write(in.events.KeyUp(k))
@@ -499,8 +606,12 @@ func (in *Input) focusIn(e js.Value) {
 	if !in.el.Call("contains", e.Get("relatedTarget")).Bool() {
 		in.write(in.events.NewEvent(kui.EventFocus))
 	}
-	if in.field.node != 0 && e.Get("target").Equal(in.el) {
-		in.focus(in.field.el)
+	if f := in.fieldOf(e); f != nil && f.node != 0 && f != in.editing {
+		// By a password manager or the arrows of a phone's keyboard. The UI follows.
+		start, end := f.selection(f.text)
+		f.writeSelect(in, start, end)
+	} else if in.editing != nil && e.Get("target").Equal(in.el) {
+		in.focus(in.editing.el)
 	}
 }
 
@@ -519,6 +630,156 @@ func (in *Input) elsewhere() bool {
 	return at.Truthy() && !at.Equal(doc.Get("body")) && !in.el.Call("contains", at).Bool()
 }
 
-// Mirror tells in which text the UI is editing, as it returns it after a step. Call it after each
-// step, so the browser's text field has the same.
-func (in *Input) Mirror(t kui.TextInput) { in.field.mirror(in, t) }
+// Mirror tells in which text the UI is editing and which credentials it shows, as it returns them
+// after a step. Call it after each step, so the browser's text fields have the same.
+//
+// Password managers see the credentials as a single form. Without credentials they see the one being
+// edited, if it is one.
+func (in *Input) Mirror(t kui.TextInput, credentials []kui.TextInput) {
+	for _, f := range in.credentials {
+		f.shown = false
+	}
+	for i := range credentials {
+		c := &credentials[i]
+		if c.Node == 0 || c.Purpose == kui.PurposeText {
+			continue
+		}
+		f := in.credential(c) // That of t too, for their order in the page to be that of the UI.
+		if c.Node != t.Node {
+			f.place(in, c)
+			f.mirror(c, false, false)
+		}
+	}
+	was, wasNode := in.editing, kui.Handle(0)
+	if was != nil {
+		wasNode = was.node
+	}
+	var f *field
+	if t.Node != 0 && t.Purpose != kui.PurposeText {
+		f = in.credential(&t)
+	} else if t.Node != 0 {
+		f = &in.field
+	}
+	in.editing = f
+	if f == nil {
+		if in.refocus || was != nil && was.focused() {
+			in.refocus = false
+			in.focus(in.el) // Before hiding the field, which would leave the keyboard to nobody.
+		}
+	} else {
+		isNew := f != was || t.Node != wasNode
+		f.place(in, &t)
+		in.refocus = in.refocus || isNew && !in.elsewhere()
+		if in.refocus && in.pressed&^1 == 0 { // Phones show a keyboard only for a focus given when a finger is lifted.
+			in.refocus = false
+			if !f.focused() {
+				in.focus(f.el)
+			}
+		}
+		f.mirror(&t, true, isNew)
+	}
+	if f != &in.field && in.field.node != 0 {
+		in.field.clear()
+	}
+	in.dropCredentials()
+}
+
+// credential returns the field of t, a credential, adding it to the page if there is none.
+func (in *Input) credential(t *kui.TextInput) *field {
+	for _, f := range in.credentials {
+		if f.node == t.Node && f.purpose == t.Purpose {
+			f.shown = true
+			return f
+		}
+	}
+	if !in.form.Truthy() {
+		in.makeForm()
+	}
+	f := &field{node: t.Node, shown: true}
+	f.configure(in, t.Purpose)
+	in.credentials = append(in.credentials, f)
+	return f
+}
+
+// dropCredentials removes the fields of credentials that do not show any more.
+func (in *Input) dropCredentials() {
+	n := 0
+	for _, f := range in.credentials {
+		if f.shown {
+			in.credentials[n] = f
+			n++
+			continue
+		}
+		if f.focused() {
+			in.focus(in.el)
+		}
+		f.el.Call("remove") // Before emptying it, which password managers could take for an edit.
+		f.clear()
+	}
+	clear(in.credentials[n:])
+	in.credentials = in.credentials[:n]
+}
+
+// makeForm adds to the page the form that has the fields of credentials.
+func (in *Input) makeForm() {
+	doc := js.Global().Get("document")
+	in.form = doc.Call("createElement", "form")
+	in.form.Set("method", "dialog") // Submitted by a script, without an event to prevent, it does nothing.
+	in.form.Get("style").Set("cssText", formStyle)
+	in.el.Call("appendChild", in.form)
+	// Unlike a <style>, pages whose Content-Security-Policy forbids inline styles allow it.
+	if sheets := doc.Get("adoptedStyleSheets"); sheets.Truthy() {
+		in.sheet = js.Global().Get("CSSStyleSheet").New()
+		in.sheet.Call("replaceSync", credentialRules)
+		doc.Set("adoptedStyleSheets", sheets.Call("concat", in.sheet))
+	}
+}
+
+func (in *Input) removeForm() {
+	if !in.form.Truthy() {
+		return
+	}
+	in.form.Call("remove")
+	for _, f := range in.credentials {
+		f.clear()
+	}
+	if in.sheet.Truthy() {
+		doc, rest := js.Global().Get("document"), js.Global().Get("Array").New()
+		for sheets, i := doc.Get("adoptedStyleSheets"), 0; i < sheets.Length(); i++ {
+			if s := sheets.Index(i); !s.Equal(in.sheet) {
+				rest.Call("push", s)
+			}
+		}
+		doc.Set("adoptedStyleSheets", rest)
+	}
+}
+
+// Submitted tells password managers that the server accepted user and password, when the user logs in,
+// signs up or changes the password, for them to offer to save those. Give it what was sent to the
+// server and not the text of the entries, which the user may have edited since. Either is empty if it
+// was not sent. Call it before the UI stops showing the credentials.
+func (in *Input) Submitted(user, password string) {
+	if len(in.credentials) == 0 {
+		return
+	}
+	// Password managers read the fields. The next Mirror gives them back the text of their entries.
+	isNew := slices.ContainsFunc(in.credentials, func(f *field) bool { return f.purpose == kui.PurposeNewPassword })
+	for _, f := range in.credentials {
+		switch {
+		case f.purpose == kui.PurposeUsername && user != "":
+			f.setText(user)
+		case f.purpose == kui.PurposeNewPassword && password != "", f.purpose == kui.PurposePassword && password != "" && !isNew:
+			f.setText(password)
+		}
+	}
+	in.submitting = true
+	in.form.Call("requestSubmit")
+	in.submitting = false
+	// Chromium's own sees submits that leave the page only, but can be told.
+	class, store := js.Global().Get("PasswordCredential"), js.Global().Get("navigator").Get("credentials")
+	if user == "" || password == "" || !class.Truthy() || !store.Truthy() {
+		return
+	}
+	ignore := js.Global().Get("Function").Get("prototype") // A function that does nothing.
+	store.Call("store", class.New(map[string]any{"id": user, "password": password})).Call("catch", ignore)
+}

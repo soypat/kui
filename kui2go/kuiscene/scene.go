@@ -657,10 +657,11 @@ func (scene *Scene) editText(i int32, start, end int, s string) error {
 }
 
 // insertEventText replaces bytes [start, end) of node h's text with the text of event e, dropping
-// control characters and, recording [ErrTextCut], what does not fit the text's capacity. Text is
-// read straight into the arena, so its length has no other limit. It returns the number of bytes
+// control characters and, recording [ErrTextCut], what does not fit the text's capacity. If whole,
+// text that does not fit changes nothing and returns [ErrTextRefused] instead. Text is read
+// straight into the arena, so its length has no other limit. It returns the number of bytes
 // inserted.
-func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent) (n int, err error) {
+func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent, whole bool) (n int, err error) {
 	i, err := scene.resolve(h)
 	if err != nil {
 		return 0, err
@@ -676,7 +677,11 @@ func (scene *Scene) insertEventText(h kui.Handle, start, end int, e *NodeEvent) 
 		size += max(utf8.RuneLen(rune(e.Code)), 0)
 	}
 	if size > tail-start || e.DX > 0 {
-		scene.fail(ErrTextCut, h, start+size+len(t)-tail)
+		need := start + size + len(t) - tail
+		if whole {
+			return 0, scene.fail(ErrTextRefused, h, need)
+		}
+		scene.fail(ErrTextCut, h, need)
 	}
 	copy(t[tail:], t[end:sp.len])
 	for _, c := range t[start : start+scene.EventText(t[start:tail], e)] {

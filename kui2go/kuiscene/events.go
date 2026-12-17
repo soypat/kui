@@ -17,6 +17,7 @@ import (
 //   - [kui.EventScroll], a wheel scroll of DX, DY over nodes sensing [gesture.SenseScroll].
 //   - [kui.EventKeyDown], [kui.EventKeyUp], [kui.EventText], [kui.EventPreedit] and
 //     [kui.EventSelect], delivered to the focused node. Read text with [Scene.EventText].
+//   - [EventFill], text the host writes for a node, focused or not.
 //   - [kui.EventBlur] and [kui.EventFocus] of the window, delivered to the focused node, which
 //     stays focused.
 //
@@ -39,6 +40,10 @@ const (
 	// EventNavigate is emitted by kinds when they navigate to new content, i.e. a file browser
 	// listing another directory.
 	EventNavigate = kui.EventKind(evNavigate)
+	// EventFill is text that replaces all of the node's, i.e. of a password manager: a
+	// [kui.EventText] whose Node the host set. Nodes get it focused or not, but only while they
+	// receive input and some of them shows. Read its text with [Scene.EventText].
+	EventFill = kui.EventKind(evFill)
 	// EventExt0 is the start of application defined event kinds, emitted with [Scene.Emit].
 	EventExt0 = kui.EventKind(evEventExt0)
 )
@@ -53,6 +58,7 @@ const (
 	evTimer                                          // timer
 	evDismiss                                        // dismiss
 	evNavigate                                       // navigate
+	evFill                                           // fill
 	evEventExt0
 )
 
@@ -127,11 +133,16 @@ func (scene *Scene) RequestText(r *kui.Request) string {
 	return unsafe.String(&scene.mem.reqText[r.Text.Start], int(r.Text.Len))
 }
 
-// EventText writes the text of a [kui.EventText] or [kui.EventPreedit] event to dst and returns
-// its length. Text that does not fit dst is dropped at a rune boundary. Single rune events are
+// EventText writes the text of a [kui.EventText], [kui.EventPreedit] or [EventFill] event to dst
+// and returns its length. Text that does not fit dst is dropped at a rune boundary. Single rune events are
 // decoded directly; longer text is read from the Step's [TextSource].
 func (scene *Scene) EventText(dst []byte, e *NodeEvent) int {
 	switch r := rune(e.Code); {
+	case e.Kind == EventFill:
+		e.Kind = kui.EventText // What it is to text sources.
+		n := scene.EventText(dst, e)
+		e.Kind = EventFill
+		return n
 	case e.Kind != kui.EventText && e.Kind != kui.EventPreedit:
 		return 0
 	case e.Len == 0 && utf8.RuneLen(r) > 0 && utf8.RuneLen(r) <= len(dst) && r != 0:
