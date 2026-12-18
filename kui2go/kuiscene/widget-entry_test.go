@@ -393,6 +393,59 @@ func TestEntrySelect(t *testing.T) {
 	}
 }
 
+// TestConfigureEditing checks that configuring the widgets again leaves the entry being edited as it
+// was, unless it is not focused any more or the scene is another.
+func TestConfigureEditing(t *testing.T) {
+	long := strings.Repeat("long ", 20)
+	newEdited := func() *longEntry {
+		u, err := newLongEntry(t, long, 200, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.step(t, withMods(kui.KeyModShift, events.KeyDown(kui.KeyArrowLeft)))
+		if u.k.Style(u.n).Scroll.X == 0 || u.k.State(u.n)&stateCaret == 0 {
+			t.Fatal("the entry does not scroll or has no caret")
+		}
+		return u
+	}
+	configure := func(u *longEntry) {
+		if err := u.w.Configure(u.k, WidgetConfig{FontMeasurer: widgetFont}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	u := newEdited()
+	was, scroll := u.w.TextInput(), u.k.Style(u.n).Scroll
+	configure(u)
+	u.step(t)
+	if in := u.w.TextInput(); in != was || u.k.Style(u.n).Scroll != scroll {
+		t.Errorf("edits %+v scrolled by %v, was %+v by %v", in, u.k.Style(u.n).Scroll, was, scroll)
+	}
+	if u.step(t, events.Rune('x')); u.k.Text(u.n) != long[:len(long)-1]+"x" {
+		t.Errorf("typed into %q", u.k.Text(u.n))
+	}
+	if _, blinks := u.k.NextDeadline(); !blinks {
+		t.Error("the caret stopped blinking")
+	}
+
+	u = newEdited()
+	u.k.SetFocus(0)
+	configure(u) // Before the step that tells the entry.
+	u.step(t)
+	if in := u.w.TextInput(); in.Node != 0 || u.k.Style(u.n).Scroll.X != 0 || u.k.State(u.n)&stateCaret != 0 {
+		t.Errorf("left, edits %+v scrolled by %v", in, u.k.Style(u.n).Scroll)
+	}
+
+	u = newEdited()
+	if err := u.k.Configure(Config{Memory: u.k.mem, Engine: u.k.engine, Viewport: u.k.viewport}); err != nil {
+		t.Fatal(err)
+	}
+	configure(u)
+	if n := u.w.Entry(u.k.Root(), "new", 16); n != u.n || u.w.edit != (edit{}) {
+		t.Errorf("in another scene, node %x, as was %x, is being edited: %+v", n, u.n, u.w.edit)
+	}
+}
+
 // TestTextInputRemoved checks a host learns that the entry being edited is gone.
 func TestTextInputRemoved(t *testing.T) {
 	for _, gone := range []func(u *longEntry){

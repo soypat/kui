@@ -477,7 +477,6 @@ func TestPurposeState(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for _, e := range entries {
-			u.k.SetFocus(0) // Configuring the widgets ends editing, not focus.
 			u.k.SetFocus(e.node)
 			u.step(t)
 			if in := u.w.TextInput(); in.Node != e.node || in.Purpose != e.purpose {

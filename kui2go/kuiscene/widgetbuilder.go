@@ -130,13 +130,18 @@ type WidgetBuilder struct {
 }
 
 // Configure registers the widget kinds on scene, which must be configured. Call it once after
-// each [Scene.Configure]: every call registers the kinds again. The WidgetBuilder must not be
-// copied afterwards since the kinds refer to it.
+// each [Scene.Configure]: every call registers the kinds again, of at most [MaxKinds]. An entry being
+// edited stays so. The WidgetBuilder must not be copied afterwards since the kinds refer to it.
 func (w *WidgetBuilder) Configure(scene *Scene, cfg WidgetConfig) error {
 	if scene == nil || scene.mem == nil {
 		return kui.ErrInvalidConfig
 	}
-	*w = WidgetBuilder{scene: scene, theme: cfg.Theme, measurer: cfg.FontMeasurer}
+	if w.scene != scene {
+		w.edit = edit{}
+	} else if w.edit.node != scene.Focus() {
+		w.endEdit(w.edit.node) // It lost the focus, but no step told it yet.
+	}
+	*w = WidgetBuilder{scene: scene, theme: cfg.Theme, measurer: cfg.FontMeasurer, edit: w.edit}
 	if w.theme == (Theme{}) {
 		w.theme = DefaultTheme()
 	}
