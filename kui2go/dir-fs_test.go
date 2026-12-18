@@ -140,3 +140,11 @@ func TestFSListerSymlinks(t *testing.T) {
 		t.Fatalf("enter link: %q %v", l.Path(), err)
 	}
 }
+
+func TestFSName(t *testing.T) {
+	for _, test := range [][2]string{{"/", "."}, {"", "."}, {"/a", "a"}, {"/Docs/sub", "Docs/sub"}} {
+		if got := FSName([]byte(test[0])); got != test[1] || !fs.ValidPath(got) {
+			t.Errorf("%q: got %q, want %q", test[0], got, test[1])
+		}
+	}
+}

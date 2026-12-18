@@ -154,6 +154,19 @@ func (fb *FileBrowser) NavigateBytes(path []byte) error {
 	return fb.navigated(fb.listing.SetPathBytes(path))
 }
 
+// SetLister makes the browser show another filesystem, from directory path on, on the next Poll. The
+// listing is emptied at once: if path cannot be listed the browser does not go back to the directory of
+// before. Only Poll calls listers, so closing the directory of the previous one is up to the caller.
+func (fb *FileBrowser) SetLister(lister kui.DirLister, path string) error {
+	if lister == nil {
+		return kui.ErrInvalidConfig
+	}
+	fb.lister = lister
+	fb.listing.Reset()
+	fb.sync() // Before navigating, or the error of doing so would not show.
+	return fb.Navigate(path)
+}
+
 // Refresh lists the directory again on the next Poll, keeping the selection.
 func (fb *FileBrowser) Refresh() { fb.listing.Refresh() }
 
@@ -166,8 +179,8 @@ func (fb *FileBrowser) navigated(err error) error {
 // Poll performs the browser's filesystem I/O, at most Budget lister operations, and updates the
 // browser with its results. Call it after every Step. While it returns [kui2go.PollMore] call it
 // again without waiting for input, and while it returns [kui2go.PollBlocked] call it again once
-// the lister signals readiness. It returns the error of a failed navigation, which the browser
-// also shows.
+// the lister signals readiness, whether or not it returns an error: that of a failed navigation,
+// which the browser also shows.
 func (fb *FileBrowser) Poll() (kui2go.PollStatus, error) {
 	st, err := fb.listing.Poll(fb.lister, fb.budget)
 	fb.busy = st != kui2go.PollIdle
@@ -217,7 +230,9 @@ func (fb *FileBrowser) sync() {
 		style := k.Style(fb.list)
 		style.Scroll = kui.Point{}
 		k.SetStyle(fb.list, &style)
-		k.Emit(NodeEvent{Node: fb.root, Kind: EventNavigate})
+		if len(l.Path()) > 0 { // Not emptied by SetLister.
+			k.Emit(NodeEvent{Node: fb.root, Kind: EventNavigate})
+		}
 	}
 	if rows, pending := fb.numRows(), l.Pending(); rows != fb.rows || pending != fb.pending {
 		fb.rows, fb.pending = rows, pending

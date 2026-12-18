@@ -15,6 +15,15 @@ kui has minimal logic, instead needing the user to plug in interfaces that are n
 
 Example below all use local kuiscene implementation for style and theme.
 
+## multiplatform example
+One program, a list of tasks, that runs in a window painted with WebGPU and in a web page. What it needs of a
+platform is in [hal.go](./bindings/multi/examples/multiplatform/hal.go), implemented once for each, which could be implemented for an arbitrary system i.e microcontroller running on spi touchscreen:
+```sh
+cd bindings
+go run ./multi/examples/multiplatform        # Runs on desktop.
+go run ./multi/examples/multiplatform/serve  # Runs in browser.
+```
+
 ## webgpu example
 GLFW window and events, WebGPU painting, lefevre text shaping:
 ```
@@ -46,6 +55,7 @@ Package [`kui2go`](./kui2go/) contains implementations that are simple and strai
 - [kuiscene.Scene](./kui2go/kuiscene/scene.go): retained node tree with layout, hit testing, gesture routing, focus, timers, scrolling, text editing and painting.
 - [kui2go.DirListing](./kui2go/dir-listing.go): lists and navigates directories through a DirLister into fixed memory, doing I/O only when polled.
 - [kui2go.FSLister](./kui2go/dir-fs.go): DirLister over an `io/fs.FS` such as `os.DirFS`. Allocates, as io/fs does.
+- [kui2go.AsyncLister](./kui2go/dir-async.go): DirLister that never blocks over several that do, i.e. of a network or a slow disk. The host says how they run, i.e. in goroutines.
 - [kuiscene.FileBrowser](./kui2go/kuiscene/widget-files.go): directory navigator widget over a DirListing, painting only the entries in view.
 - [kuibatch.Encoder](./kui2go/kuibatch/encode.go): batches draw lists into instanced quads and a glyph atlas for GPU painters, whatever their graphics API.
 - [kui2go.LayoutBasic](./kui2go/layout-basic.go): A minimal layout engine that has been fuzzed against glay, which itself has been fuzzed against clayui. Has minor differences in layout with glay.

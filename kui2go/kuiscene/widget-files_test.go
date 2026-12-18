@@ -391,11 +391,74 @@ func TestFileBrowserErrors(t *testing.T) {
 	} else if k.Text(fb.footer) != kui.ErrShortBuffer.Error() {
 		t.Fatalf("footer %q", k.Text(fb.footer))
 	}
+	// The listing a failed navigation interrupts goes on, without waiting for input.
+	fb.budget = 4
+	fb.Navigate("/big")
+	fb.Poll()
+	fb.Navigate("/missing")
+	if st, err := fb.Poll(); st != kui2go.PollMore || err == nil {
+		t.Fatalf("interrupted: %v %v", st, err)
+	}
+	u.poll(t)
+	if n := fb.Listing().Len(); n != 40 || k.Text(fb.footer) != fs.ErrNotExist.Error() {
+		t.Fatalf("interrupted: %d entries, footer %q", n, k.Text(fb.footer))
+	}
 	// Success clears the error.
 	fb.Navigate("/Docs")
 	u.poll(t)
 	if k.Flags(fb.footer)&FlagHidden == 0 {
 		t.Fatalf("footer %q after success", k.Text(fb.footer))
+	}
+}
+
+// TestFileBrowserSetLister changes the filesystem, also to a directory that it does not have.
+func TestFileBrowserSetLister(t *testing.T) {
+	u := newBrowserUI(t)
+	k, fb := u.k, u.fb
+	u.tapRow(t, 0, 1)
+	navigated := func() (n int) {
+		k.Step(0, nil, nil)
+		for _, e := range k.Events() {
+			if e.Node == fb.Node() && e.Kind == EventNavigate {
+				n++
+			}
+		}
+		return n
+	}
+	navigated()
+	other := &testLister{files: []testFile{{"/new", kui.DirEntry{Flags: kui.EntryDir}}, {"/new/x.txt", kui.DirEntry{Size: 7}}}}
+	if err := fb.SetLister(other, "/new"); err != nil {
+		t.Fatal(err)
+	}
+	u.frame(t)
+	if u.texts() != "" || fb.Selected() != -1 || k.Text(fb.path) != "" || navigated() != 0 {
+		t.Fatalf("what there was still shows: %q at %q", u.texts(), k.Text(fb.path))
+	}
+	u.poll(t)
+	u.frame(t)
+	if got := u.texts(); got != "..|7 B|x.txt" || k.Text(fb.path) != "/new" || navigated() != 1 {
+		t.Fatalf("got %q at %q", got, k.Text(fb.path))
+	}
+
+	// It stays in the new one if it cannot list path.
+	if err := fb.SetLister(u.d, "/new"); err != nil {
+		t.Fatal(err)
+	}
+	u.poll(t)
+	u.frame(t)
+	if u.texts() != "" || len(fb.Listing().Path()) != 0 || k.Text(fb.footer) != fs.ErrNotExist.Error() {
+		t.Fatalf("got %q at %q, footer %q", u.texts(), fb.Listing().Path(), k.Text(fb.footer))
+	}
+	if err := fb.SetLister(u.d, "/"+strings.Repeat("x", 80)); err != kui.ErrShortBuffer || k.Text(fb.footer) != kui.ErrShortBuffer.Error() {
+		t.Fatalf("long path: %v, footer %q", err, k.Text(fb.footer))
+	}
+	if err := fb.SetLister(nil, "/"); err != kui.ErrInvalidConfig {
+		t.Fatal("no lister:", err)
+	}
+	fb.Navigate("/Docs")
+	u.poll(t)
+	if string(fb.Listing().Path()) != "/Docs" {
+		t.Fatalf("at %q", fb.Listing().Path())
 	}
 }
 

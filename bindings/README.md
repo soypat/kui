@@ -28,3 +28,6 @@ binding.
   - [kuidom](./multi/kuidom/): web pages, for programs built with `GOOS=js GOARCH=wasm`: input of an HTML element, painting with HTML
     elements and text measuring, laid out as in a window. Text inputs are edited with the browser's own keyboard, input methods and
     clipboard, and credentials filled and saved by password managers: see [its example](./multi/kuidom/examples/login/). Its tests run in Chrome, if there is one.
+
+  To write a program once for several platforms see [the multiplatform example](./multi/examples/multiplatform/), whose
+  hal-*.go files adapt it to windows, with kuiglfw and kuiwgpu, and to web pages, with kuidom.

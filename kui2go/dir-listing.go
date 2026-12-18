@@ -16,7 +16,8 @@ type PollStatus uint8
 const (
 	// PollIdle means there is nothing to do until the next navigation: the listing completed or failed.
 	PollIdle PollStatus = iota
-	// PollMore means the budget was used up: call Poll again on the next iteration of the host loop.
+	// PollMore means there is more to do: call Poll again on the next iteration of the host loop. The
+	// budget was used up, or a navigation failed and the listing it interrupted goes on.
 	PollMore
 	// PollBlocked means the lister returned [kui.ErrWouldBlock]: call Poll again once the lister
 	// signals it can make progress.
@@ -94,6 +95,7 @@ type DirListing struct {
 	flags             ListingFlags
 	state             listState
 	resume            listState // State of the listing a pending navigation interrupted.
+	ended             bool      // OpenDir was called since then: the lister does not have it open anymore.
 	keepErr           bool      // The pending navigation recovers from a failed one: keep its error.
 	sel               int32     // Selected display index, -1 for none.
 	gen               uint32
@@ -203,6 +205,7 @@ func (l *DirListing) navigate(next []byte, want kui.Span, st listState) {
 		l.resume = l.state // The listing in progress, interrupted.
 	}
 	l.next, l.want, l.wantTrimmed, l.state = next, want, false, st
+	l.keepErr = false
 }
 
 // Enter navigates into directory entry i. It returns [kui.ErrOutOfRange] for an i out of
@@ -266,8 +269,9 @@ func (l *DirListing) Refresh() {
 
 // Poll performs at most budget operations of the lister d: one per entry read or skipped, one
 // per call reading or skipping none, and one per Stat or OpenDir call. It returns the error of
-// a failed navigation or listing, also kept by [DirListing.Err]. Errors closing directories
-// are ignored.
+// a failed navigation or listing once, also kept by [DirListing.Err]. It may come along with
+// [PollMore], so an error does not mean that Poll is not to be called again. Errors closing
+// directories are ignored.
 func (l *DirListing) Poll(d kui.DirLister, budget int) (PollStatus, error) {
 	for {
 		if l.state == stIdle {
@@ -286,6 +290,7 @@ func (l *DirListing) Poll(d kui.DirLister, budget int) (PollStatus, error) {
 			}
 			budget--
 		case stOpen:
+			l.ended = true // Even if it blocks, and another navigation takes its place.
 			err = d.OpenDir(l.next)
 			if err == nil {
 				l.begin()
@@ -308,7 +313,10 @@ func (l *DirListing) Poll(d kui.DirLister, budget int) (PollStatus, error) {
 		case err == io.EOF && (l.state == stList || l.state == stCount):
 			l.finish(d)
 		default:
-			return PollIdle, l.fail(d, err)
+			if err = l.fail(d, err); l.state != stIdle {
+				return PollMore, err
+			}
+			return PollIdle, err
 		}
 	}
 }
@@ -325,7 +333,7 @@ func (l *DirListing) begin() {
 		l.err = nil
 	}
 	l.keepErr = false
-	l.resume = stIdle
+	l.resume, l.ended = stIdle, false
 	l.gen++
 	l.state = stList
 }
@@ -441,18 +449,18 @@ func (l *DirListing) finish(d kui.DirLister) {
 // interrupted is resumed if the lister still has it open, or listed again otherwise.
 func (l *DirListing) fail(d kui.DirLister, err error) error {
 	l.err = err
-	resumable := l.state == stStat // Stat does not affect the open listing; OpenDir ends it.
 	switch {
-	case l.resume == stIdle || l.state == stList || l.state == stCount:
-		l.finish(d) // Nothing interrupted, or the listing itself failed: keep what was read.
-	case resumable:
-		l.state, l.want = l.resume, kui.Span{}
-	default:
+	case l.resume == stIdle || l.keepErr || l.state == stList || l.state == stCount:
+		// Nothing interrupted, or it could not be listed again, or the listing itself failed: keep
+		// what was read.
+		l.finish(d)
+		l.resume, l.ended, l.keepErr = stIdle, false, false
+	case l.ended:
+		l.Refresh() // Still interrupted until it begins: the user may navigate before.
 		l.keepErr = true
-		l.state = stIdle
-		l.Refresh()
+	default:
+		l.state, l.resume, l.want = l.resume, stIdle, kui.Span{}
 	}
-	l.resume = stIdle
 	return err
 }
 

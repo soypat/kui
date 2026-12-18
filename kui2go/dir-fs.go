@@ -50,8 +50,9 @@ func (l *FSLister) Configure(cfg FSListerConfig) error {
 	return nil
 }
 
-// fsName returns the FS name of path.
-func fsName(path []byte) string {
+// FSName returns the name in a [fs.FS] of the path of a [kui.DirLister]: path without its leading '/',
+// or "." for "/".
+func FSName(path []byte) string {
 	if len(path) <= 1 {
 		return "."
 	}
@@ -64,7 +65,7 @@ func (l *FSLister) OpenDir(path []byte) error {
 	if l.fsys == nil {
 		return kui.ErrInvalidConfig
 	}
-	name := fsName(path)
+	name := FSName(path)
 	f, err := l.fsys.Open(name)
 	if err != nil {
 		return err
@@ -203,7 +204,7 @@ func (l *FSLister) Stat(path []byte, e *kui.DirEntry) error {
 	if l.fsys == nil {
 		return kui.ErrInvalidConfig
 	}
-	name := fsName(path)
+	name := FSName(path)
 	info, err := fs.Lstat(l.fsys, name)
 	if err != nil {
 		return err

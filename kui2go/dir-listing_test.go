@@ -332,12 +332,24 @@ func newTestListing(t testing.TB, cfg DirListingConfig) *DirListing {
 	return l
 }
 
+// pollOnce polls l once, checking that the status tells whether there is more to do.
+func pollOnce(t testing.TB, l *DirListing, d kui.DirLister, budget int) (PollStatus, error) {
+	t.Helper()
+	st, err := l.Poll(d, budget)
+	if (st == PollIdle) == l.Pending() || err != nil && st == PollBlocked {
+		t.Fatalf("Poll returned %v %v, pending %v", st, err, l.Pending())
+	}
+	return st, err
+}
+
 // pollAll polls l until it is idle, returning the last error and the statuses seen.
 func pollAll(t testing.TB, l *DirListing, d kui.DirLister, budget int) (err error, more, blocked int) {
 	t.Helper()
 	for range 1000 {
-		var st PollStatus
-		st, err = l.Poll(d, budget)
+		st, e := pollOnce(t, l, d, budget)
+		if e != nil {
+			err = e
+		}
 		switch st {
 		case PollIdle:
 			return err, more, blocked
@@ -345,9 +357,6 @@ func pollAll(t testing.TB, l *DirListing, d kui.DirLister, budget int) (err erro
 			more++
 		case PollBlocked:
 			blocked++
-		}
-		if err != nil {
-			t.Fatalf("Poll returned %v with status %v", err, st)
 		}
 	}
 	t.Fatal("listing never completed")
@@ -642,6 +651,84 @@ func TestDirListingBudgetAndBlocking(t *testing.T) {
 	}
 }
 
+// endingLister is a memLister whose OpenDir ends the listing in progress also if it blocks.
+type endingLister struct {
+	memLister
+	blockOpen bool
+}
+
+func (m *endingLister) OpenDir(p []byte) error {
+	m.CloseDir()
+	if m.blockOpen {
+		return kui.ErrWouldBlock
+	}
+	return m.memLister.OpenDir(p)
+}
+
+// TestDirListingResume has navigations fail after another one, that interrupted a listing, blocked: the
+// listing begins again, since the lister does not have it open.
+func TestDirListingResume(t *testing.T) {
+	d := &endingLister{memLister: memLister{files: testTree()}}
+	l := newTestListing(t, DirListingConfig{})
+	interrupt := func() {
+		t.Helper()
+		l.Reset()
+		l.SetPath("/Docs")
+		if st, err := l.Poll(d, 3); st != PollMore || err != nil || l.Len() != 1 {
+			t.Fatalf("%v %v with %d entries, want one", st, err, l.Len())
+		}
+		l.Up()
+		d.blockOpen = true
+		if st, err := l.Poll(d, 8); st != PollBlocked || err != nil {
+			t.Fatal(st, err)
+		}
+		d.blockOpen = false
+	}
+	fail := func() {
+		t.Helper()
+		l.SetPath("/missing")
+		if st, err := pollOnce(t, l, d, 8); st != PollMore || !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(st, err)
+		}
+	}
+	check := func(path, want string, wantErr error) {
+		t.Helper()
+		if err, _, _ := pollAll(t, l, d, 8); err != nil {
+			t.Fatal(err)
+		}
+		if got := names(l); got != want || string(l.Path()) != path || !errors.Is(l.Err(), wantErr) {
+			t.Fatalf("got %q at %q, error %v", got, l.Path(), l.Err())
+		}
+	}
+	// The lister still has the directory open if nothing but Stat was called.
+	l.SetPath("/Docs")
+	pollOnce(t, l, d, 3)
+	fail()
+	check("/Docs", "sub report.pdf", fs.ErrNotExist)
+
+	for failures := 1; failures <= 3; failures++ { // Each before the listing begins again.
+		interrupt()
+		for range failures {
+			fail()
+		}
+		check("/Docs", "sub report.pdf", fs.ErrNotExist)
+	}
+
+	// An error is not kept by a navigation that the user makes before the listing begins again.
+	interrupt()
+	fail()
+	l.SetPath("/Docs/sub")
+	check("/Docs/sub", "deep.txt", nil)
+
+	// Listing it again fails, which is not tried forever.
+	interrupt()
+	d.files = nil
+	fail()
+	if err, _, _ := pollAll(t, l, d, 8); !errors.Is(err, fs.ErrNotExist) || l.Pending() || l.Len() != 1 {
+		t.Fatalf("got %v, pending %v, with %d entries", err, l.Pending(), l.Len())
+	}
+}
+
 func TestDirListingConfigure(t *testing.T) {
 	var l DirListing
 	bad := []DirListingConfig{
@@ -758,7 +845,7 @@ func FuzzDirListing(f *testing.F) {
 			case 3:
 				l.Refresh()
 			case 4:
-				l.Poll(d, 1+arg%8)
+				pollOnce(t, l, d, 1+arg%8)
 			case 5:
 				d.block = arg%2 == 1
 			case 6:
